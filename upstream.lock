@@ -348,13 +348,13 @@ notes = "V2 spawn rules on `fork_turns`, `task_name`, `agent_type`. The brief de
 path = "hooks/hooks.json"
 mode = "rewritten"
 upstream_sha256 = "a0d321b823f0c39774e2d97629868aa1255e4d96a5ba707c82b7448f574fd1a5"
-notes = "Codex events, `$PLUGIN_ROOT`, matcher `spawn_agent$`, role guard entry, and Bash tracker read guard entry."
+notes = "Codex events, `$PLUGIN_ROOT`, spawn and role guard entries, Bash tracker read guard, and unattended merge guard."
 
 [[file]]
 path = "hooks/preflight.py"
 mode = "patched"
 upstream_sha256 = "a4274436cbe1ba41b50f25d52c5c41d9e6a317e707d6eef5ae88c92e7e9af7a1"
-notes = "Output wrapper, `source` line, `ran` line. The digest logic stays."
+notes = "Output wrapper, source and ran lines, plus unattended profile validation in the digest."
 
 [[file]]
 path = "references/external-apis.md"
@@ -2089,3 +2089,15 @@ path = "tests/test_trusted_text.py"
 mode = "new"
 upstream_sha256 = ""
 notes = "Fake forge tests for the reader and tracker read guard."
+
+[[file]]
+path = "hooks/guard-unattended-merge.py"
+mode = "new"
+upstream_sha256 = ""
+notes = "Codex Bash guard for forge-confirmed unattended integration merges."
+
+[[file]]
+path = "tests/test_unattended.py"
+mode = "new"
+upstream_sha256 = ""
+notes = "Recorded payload tests for unattended approval and fake forge merge checks."

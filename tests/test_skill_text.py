@@ -61,6 +61,22 @@ class PlannerHandoffTextTest(unittest.TestCase):
         self.assertIn(".codex/config.toml", phase_three)
         self.assertNotIn("permissions.allow", phase_three)
 
+    def test_unattended_loop_stops_at_review_and_recovers_human_merges(self):
+        text = (SKILL_DIR / "SKILL.md").read_text()
+        unattended = section("SKILL.md", "# Unattended run", "# Phase 0")
+        self.assertIn("No line or `STOP`: make no tracker or branch change", unattended)
+        self.assertIn("Leave every PR into dev or live open for review", unattended)
+        self.assertIn("complete the remaining steps for a human merge once", unattended)
+        self.assertIn("finish its remaining tracker and run-count steps once", text)
+
+    def test_unattended_profile_uses_committed_config_and_valid_run_length(self):
+        text = (SKILL_DIR / "references" / "session-config.md").read_text()
+        profile = text.split("## unattended runs", 1)[1].split("## deploy", 1)[0]
+        self.assertIn("committed `.issue-flow.json`", profile)
+        self.assertIn("approvedBy` must contain a nonblank login", profile)
+        self.assertIn("positive integer `value`", profile)
+        self.assertIn("never prompts or changes configuration", profile)
+
     def test_worker_brief_passes_project_rule_paths(self):
         root = Path(__file__).resolve().parent.parent
         text = "\n".join(path.read_text() for path in (

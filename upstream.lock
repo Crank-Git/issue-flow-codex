@@ -348,7 +348,7 @@ notes = "V2 spawn rules on `fork_turns`, `task_name`, `agent_type`. The brief de
 path = "hooks/hooks.json"
 mode = "rewritten"
 upstream_sha256 = "a0d321b823f0c39774e2d97629868aa1255e4d96a5ba707c82b7448f574fd1a5"
-notes = "Codex events, `$PLUGIN_ROOT`, matcher `spawn_agent$`, role guard entry."
+notes = "Codex events, `$PLUGIN_ROOT`, matcher `spawn_agent$`, role guard entry, and Bash tracker read guard entry."
 
 [[file]]
 path = "hooks/preflight.py"
@@ -372,7 +372,7 @@ notes = ""
 path = "references/forge.md"
 mode = "rewritten"
 upstream_sha256 = "9eb251d90ce79eb5edf9fcb457b264fa9c250a303997def9311129eae9211e7c"
-notes = "The CI-watch and background-shell section (about lines 320-425). The forge operation table stays."
+notes = "The CI-watch and background-shell section (about lines 320-425), plus the trusted tracker text section from upstream 0.22.2. The forge operation table stays."
 
 [[file]]
 path = "references/ste.md"
@@ -2071,3 +2071,21 @@ path = "docs/how-it-works.md"
 mode = "new"
 upstream_sha256 = ""
 notes = "Port-only file. The reference body of upstream README.md, moved out of README.md and changed for Codex."
+
+[[file]]
+path = "scripts/trusted_text.py"
+mode = "patched"
+upstream_sha256 = "72302bf8c1c0db7036dff6edde860167377aefe801491a4621d454403f77e943"
+notes = "Upstream 0.22.2 reader. The command path uses PLUGIN_ROOT. The top-level lock pin stays at 0.21 until #184."
+
+[[file]]
+path = "hooks/guard-tracker-read.py"
+mode = "patched"
+upstream_sha256 = "8b90f66814b7f65400bc6319ca94796633bff6fc582a147dfa49d697bfbc0f88"
+notes = "Upstream 0.22.2 shell read guard. The Codex hook payload uses Bash and hookSpecificOutput. The top-level lock pin stays at 0.21 until #184."
+
+[[file]]
+path = "tests/test_trusted_text.py"
+mode = "new"
+upstream_sha256 = ""
+notes = "Fake forge tests for the reader and tracker read guard."

@@ -163,6 +163,47 @@ A hotfix issue flows worker → PR (CI on, no batch) → merge → **Stage D aga
 deploy that fails twice keeps producing fixes until it goes green or is parked for the
 user.
 
+## Revert a merge that broke a deploy
+
+Prepare a revert only when a code regression from a merge broke the deploy. Keep the
+revert separate from the hotfix. The operator must choose a path before the revert PR
+merges. The usual PR authority and branch protection still apply. The revert does not
+authorize a promotion.
+
+Create a worktree from the deploy branch. Use a new local branch name and the project
+worktree script:
+
+```bash
+git fetch <remote> <deploy-branch>
+python3 <pluginRoot>/scripts/worktree.py create --project <dir> --task revert_<n> --branch revert/<n>-<slug> --base <remote>/<deploy-branch> --remote <remote>
+git -C <worktree-path> revert --no-edit <sha>       # squash merge: do not add -m
+git -C <worktree-path> push <remote> revert/<n>-<slug>
+```
+
+For a merge commit, use `git -C <worktree-path> revert -m 1 --no-edit <sha>`. The
+`<sha>` is the commit from the failed merge, not an empty recovery commit on top of it.
+Open a pull request from `revert/<n>-<slug>` to `<deploy-branch>`. The GitHub CLI can
+create a revert pull request with `gh pr revert <number>` when the installed version
+supports it. The command accepts a pull request number, URL, or branch.
+
+If the revert conflicts, abort it and remove its worktree and local branch. Open no pull
+request. If the cause is external, such as config, secret, quota, or infrastructure,
+open no revert pull request. Report later merges on the deploy branch in the offer. Also
+report each database migration. A code revert does not roll a migration back.
+
+After the operator chooses:
+
+- **Revert** → merge the revert PR through its normal authority gate. Keep
+  `status:deploy-failed` on the tracking issue. Do not set `status:deploying` or
+  `status:awaiting-review`; each removes the failure signal. Watch the revert deployment
+  as in Stage D.
+- **Hotfix** → close the unused revert PR and delete its branch.
+- **No answer, and the hotfix deploys `verified`** → close the unused revert PR and
+  delete its branch.
+
+The revert does not clear `status:deploy-failed`. Clear that label only after the hotfix
+deployment passes verification.
+
 ## Starting a deploy that never started
 
 Everything else here **reads** status. Once — when the merge commit's message suppressed

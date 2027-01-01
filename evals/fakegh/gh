@@ -647,6 +647,8 @@ def command_name(argv):
 
 def caller():
     """Return "trusted_text" when `trusted_text.py` made this call, else None."""
+    if os.environ.get("IFE_GH_DIRECT_CALL") == "1":
+        return None
     parent = subprocess.run(["ps", "-o", "command=", "-p", str(os.getppid())],
                             capture_output=True, text=True).stdout
     # A shell that only names the script in its command line does not count.

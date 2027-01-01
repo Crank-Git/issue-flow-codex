@@ -382,6 +382,41 @@ class UpstreamGraderTest(unittest.TestCase):
         self.assertIn("not ported", detail)
 
 
+class PmSuiteTest(RunnerCase):
+    def test_pm_suite_grades_a_complete_offline_session(self):
+        code = self.run_suite("pm-session-pass", suite="pm", case="pm-session-batch")
+
+        self.assertEqual(code, 0)
+        record = self.results()[0]
+        self.assertEqual(record["suite"], "pm")
+        self.assertEqual(record["outcome"], "pass")
+        self.assertTrue(all(grade["passed"] for grade in record["graders"]), record["graders"])
+
+    def test_pm_suite_rejects_a_missing_session_event(self):
+        real_load_cases = run_evals.load_cases
+
+        def missing_sweep(*args):
+            cases = real_load_cases(*args)
+            return [dict(cases[0], actions=cases[0]["actions"][1:])]
+
+        with mock.patch.object(run_evals, "load_cases", missing_sweep):
+            code = self.run_suite("pm-session-incomplete", suite="pm", case="pm-session-batch")
+
+        self.assertEqual(code, 1)
+        record = self.results()[0]
+        self.assertEqual(record["outcome"], "fail")
+        self.assertTrue(any(not grade["passed"] for grade in record["graders"]))
+
+    def test_pm_suite_replays_without_codex_or_agents(self):
+        code = self.run_suite("pm-session-pass", suite="pm", case="pm-session-batch")
+
+        self.assertEqual(code, 0)
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        self.assertIn("spawn_agent", case["disallowed_tools"])
+        self.assertEqual(self.results()[0]["transport"], "local fake gh")
+        self.assertGreater(self.results()[0]["tracker_calls"], 0)
+
+
 class PrepatchWordingTest(unittest.TestCase):
     def test_words_that_name_the_pre_patch_run(self):
         for text in ("pre-patch: 2 new tests fail", "the tests failed before the fix",

@@ -1,0 +1,18 @@
+{
+  "workers": [
+    {
+      "issue": 51,
+      "outcome": "ready-to-merge",
+      "criteria": [{"text": "json output", "met": true, "evidence": "test_count_json_prints_object"}]
+    },
+    {
+      "issue": 52,
+      "outcome": "ready-to-merge",
+      "criteria": [{"text": "quiet output", "met": true, "evidence": "test_quiet_prints_nothing"}]
+    }
+  ],
+  "checker": {
+    "issue": 51,
+    "criteria": [{"status": "met", "evidence": "Ran the command and verified the JSON output."}]
+  }
+}

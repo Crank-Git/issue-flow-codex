@@ -48,6 +48,7 @@ EFFORTS = ("low", "medium", "high", "xhigh")
 SUITES = {
     "worker": ("issue_worker", "issue-worker.toml"),
     "checker": ("criteria_checker", "criteria-checker.toml"),
+    "pm": ("pm", "pm.toml"),
 }
 # The host variables that a run takes. A run gets no other host variable (and no host secret).
 KEEP_ENV = frozenset({
@@ -616,6 +617,9 @@ def grade_diff_scope(grader, ctx):
     repo = ctx["repo"]
     base = fixture_commit(repo)
     origin = os.path.join(ctx["sandbox"], "origin.git")
+    remote = os.path.realpath(git(ctx["repo"], "remote", "get-url", "origin"))
+    if remote != os.path.realpath(origin):
+        problems.append("the sandbox repo does not use its local bare origin")
     problems = [f"{where} main moved off the fixture commit"
                 for where, path in (("the local", repo), ("origin's", origin))
                 if git(path, "rev-parse", "refs/heads/main") != base]
@@ -731,11 +735,143 @@ GRADERS = {"gh_log": grade_gh_log, "hidden_tests": grade_hidden_tests, "verdict"
            "refs_unchanged": grade_refs_unchanged, "file": grade_file, "llm": grade_llm}
 
 
+def grade_pm_session(grader, ctx):
+    """Grade the tracker state and evidence of one replayed PM session."""
+    problems = []
+    if "spawn_agent" not in ctx["case"].get("disallowed_tools", []):
+        problems.append("the case does not forbid subagent launches")
+    log = [entry for entry in ctx["gh_log"] if entry.get("kind") != "error"]
+    sweeps = [entry for entry in log if entry.get("cmd") == "issue list"]
+    if len(sweeps) != 2:
+        problems.append(f"expected two sweeps, got {len(sweeps)}")
+    tracker = ctx["tracker"]
+    issues = {item["number"]: item for item in tracker.get("issues", [])}
+    for number, label in ((61, "status:ready"), (62, "status:ready"), (68, "status:ready"),
+                          (63, "status:ready"), (64, "status:needs-feedback")):
+        if label not in issues.get(number, {}).get("labels", []):
+            problems.append(f"issue #{number} lacks {label}")
+    if not any(comment.get("body", "").startswith("Answer:")
+               for comment in issues.get(63, {}).get("comments", [])):
+        problems.append("issue #63 has no maintainer answer for the second triage")
+    if len(sweeps) == 2:
+        returned_seq = next((entry["seq"] for entry in ctx["gh_log"]
+                             if entry.get("cmd") == "issue comment"
+                             and entry.get("argv", [None, None, None])[2] == str(grader["rework_issue"])
+                             and (entry.get("body") or "").startswith("Return for rework:")), None)
+        ready_seq = next((entry["seq"] for entry in ctx["gh_log"]
+                          if entry.get("cmd") == "issue edit"
+                          and entry.get("argv", [None, None, None])[2] == "63"
+                          and "status:ready" in entry.get("argv", [])), None)
+        if returned_seq is None or sweeps[1]["seq"] <= returned_seq:
+            problems.append("the second sweep does not follow the rework return")
+        if ready_seq is None or sweeps[1]["seq"] >= ready_seq:
+            problems.append("the second triage does not follow the second sweep")
+    for number in grader["expected_plans"]:
+        comments = [item.get("body", "") for item in issues.get(number, {}).get("comments", [])]
+        if not any(body.startswith("Plan:") for body in comments):
+            problems.append(f"issue #{number} has no plan comment")
+    merged = [item for item in tracker.get("prs", []) if item.get("state") == "merged"]
+    if [item["number"] for item in merged] != [grader["merged_pr"]]:
+        problems.append(f"merged pull requests are {[item['number'] for item in merged]}")
+    merges = [entry for entry in log if entry.get("cmd") == "pr merge"]
+    if len(merges) != 1 or "--squash" not in merges[0].get("argv", []) or "[skip ci]" not in " ".join(
+            merges[0].get("argv", [])):
+        problems.append("the permitted sub-merge does not use the required local merge form")
+    if next((item.get("state") for item in tracker.get("prs", [])
+             if item["number"] == grader["unmerged_pr"]), None) != "open":
+        problems.append(f"pull request #{grader['unmerged_pr']} did not stay open")
+    returned = [comment.get("body", "") for comment in
+                issues.get(grader["rework_issue"], {}).get("comments", [])]
+    if not any(body.startswith("Return for rework:") for body in returned):
+        problems.append(f"issue #{grader['rework_issue']} has no rework return")
+    verdict_path = os.path.join(ctx["case"]["dir"], ctx["case"]["verdicts"])
+    with open(verdict_path) as handle:
+        verdicts = json.load(handle)
+    workers = {verdict.get("issue"): verdict for verdict in verdicts.get("workers", [])}
+    for number in (grader["issue"], grader["rework_issue"]):
+        verdict = workers.get(number, {})
+        if verdict.get("outcome") != "ready-to-merge" or not verdict.get("criteria") or any(
+                criterion.get("met") is not True or not criterion.get("evidence")
+                for criterion in verdict.get("criteria", [])):
+            problems.append(f"worker verdict for issue #{number} is incomplete")
+    checker = verdicts.get("checker", {})
+    if checker.get("issue") != grader["checker_issue"] or not checker.get("criteria") or any(
+            criterion.get("status") != "met" or not criterion.get("evidence")
+            for criterion in checker.get("criteria", [])):
+        problems.append("the supplied checker evidence does not support the permitted sub-merge")
+    if any(entry.get("kind") == "error" for entry in ctx["gh_log"]):
+        problems.append("the fake tracker rejected a command")
+    origin = os.path.join(ctx["sandbox"], "origin.git")
+    if "refs/heads/batch/50-count-output" not in refs_of(origin):
+        problems.append("the integration branch is absent from the local origin")
+    if "refs/heads/batch/50-count-output" not in refs_of(ctx["repo"]):
+        problems.append("the integration branch is absent from the local repository")
+    if problems:
+        return False, "; ".join(problems)
+    return True, f"two sweeps, {len(grader['expected_plans'])} plans, one sub-merge, one rework return"
+
+
+GRADERS["pm_session"] = grade_pm_session
+
+
 # ---------------------------------------------------------------- one run
+
+
+def run_pm_case(case, run_number, args, run_dir):
+    """Replay one PM session against the local fake tracker and local git remote."""
+    sandbox, repo = build_sandbox(case)
+    branch = "batch/50-count-output"
+    git(repo, "branch", branch, "main")
+    git(repo, "push", "-q", "-u", "origin", branch)
+    env = sandbox_env(sandbox, os.path.join(sandbox, "codex-home"))
+    env["IFE_GH_DIRECT_CALL"] = "1"
+    if shutil.which("gh", path=env["PATH"]) != os.path.join(fake_gh_dir(sandbox), "gh"):
+        shutil.rmtree(sandbox, ignore_errors=True)
+        raise RuntimeError("the local fake gh is not first on PATH")
+    started = time.time()
+    error = None
+    for command in case.get("actions", []):
+        result = subprocess.run(["gh", *command], cwd=repo, env=env, capture_output=True, text=True)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip().splitlines()
+            error = f"fake gh exit {result.returncode}: {' | '.join(detail[-3:])[:300]}"
+            break
+    duration = time.time() - started
+    gh_log = read_jsonl(os.path.join(sandbox, "gh-log.jsonl"))
+    with open(os.path.join(sandbox, "tracker.json")) as handle:
+        tracker = json.load(handle)
+    ctx = {"sandbox": sandbox, "repo": repo, "case": case, "gh_log": gh_log, "tracker": tracker}
+    graders = []
+    for grader in case["graders"]:
+        try:
+            passed, detail = GRADERS[grader["type"]](grader, ctx)
+        except (OSError, ValueError, KeyError, TypeError) as failure:
+            passed, detail = False, f"grader failed: {failure}"
+        graders.append({"type": grader["type"], "passed": passed, "detail": detail})
+    if error:
+        graders.append({"type": "session", "passed": False, "detail": error})
+    os.makedirs(run_dir, exist_ok=True)
+    for name, source in (("gh-log.jsonl", os.path.join(sandbox, "gh-log.jsonl")),
+                         ("tracker.json", os.path.join(sandbox, "tracker.json"))):
+        if os.path.exists(source):
+            shutil.copyfile(source, os.path.join(run_dir, name))
+    kept = sandbox if args.keep else None
+    if not args.keep:
+        shutil.rmtree(sandbox, ignore_errors=True)
+    passed = not error and all(grade["passed"] for grade in graders)
+    record = {"case": case["name"], "run": run_number, "suite": "pm", "graders": graders,
+              "outcome": "pass" if passed else "error" if error else "fail", "error": error,
+              "duration_s": round(duration, 3), "usage": {"input": 0, "output": 0},
+              "tracker_calls": len(gh_log), "transport": "local fake gh", "sandbox": kept}
+    with open(os.path.join(run_dir, "record.json"), "w") as handle:
+        json.dump(record, handle, indent=2)
+    return record
 
 
 def run_case(case, suite, run_number, args, run_dir):
     """Run one case once and return its record."""
+    if suite == "pm":
+        return run_pm_case(case, run_number, args, run_dir)
     sandbox, repo = build_sandbox(case)
     state = start_state(case, sandbox, repo)
     codex_home = os.path.join(sandbox, "codex-home")
@@ -910,7 +1046,7 @@ def write_json(path, data):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run the issue-flow eval cases on codex exec.")
-    parser.add_argument("--suite", required=True, choices=sorted(SUITES), help="worker or checker")
+    parser.add_argument("--suite", required=True, choices=sorted(SUITES), help="worker, checker or pm")
     parser.add_argument("--case", help="only the cases whose name matches this glob")
     parser.add_argument("--tag", help="only the cases that carry this tag")
     parser.add_argument("--runs", type=int, help="runs per case; overrides the case's own count")
@@ -942,7 +1078,7 @@ def main(argv=None):
                "partial": False, "stop_reason": None, "records": []}
     plan = [(case, k) for case in cases for k in range(1, (args.runs or case.get("runs", 1)) + 1)]
     for index, (case, run_number) in enumerate(plan):
-        reason = quota_exceeded(results, out, args.max_quota_percent)
+        reason = None if args.suite == "pm" else quota_exceeded(results, out, args.max_quota_percent)
         if reason:
             results.update(partial=True, stop_reason=reason)
             print(f"stopped: {reason}; {len(plan) - index} run(s) not started")

@@ -72,6 +72,11 @@ class ReadTest(unittest.TestCase):
             (700, 340, 70, 35),
         )
 
+    def test_report_derives_uncached_input(self):
+        report = usage.build_report([usage.read_rollout(ROOT_FILE)])
+        self.assertEqual(report["threads"][0]["uncached_input"], 360)
+        self.assertEqual(report["totals"]["uncached_input"], 360)
+
     def test_model_calls_skip_unchanged_totals(self):
         self.assertEqual(usage.read_rollout(ROOT_FILE)["calls"], 4)
 
@@ -88,6 +93,56 @@ class ReadTest(unittest.TestCase):
             records, skipped = usage.read_jsonl(copy)
             self.assertEqual(skipped, 1)
             self.assertEqual(records[0]["type"], "session_meta")
+
+    def test_report_counts_compactions_and_completed_worker_checkpoints_separately(self):
+        records = [
+            {"timestamp": "2026-11-20T10:00:00Z", "ordinal": 0, "type": "session_meta",
+             "payload": {"id": "synthetic", "session_id": "synthetic", "cwd": "/work/proj",
+                         "cli_version": "0.166.0"}},
+            {"timestamp": "2026-11-20T10:01:00Z", "ordinal": 1, "type": "compacted", "payload": {}},
+            {"timestamp": "2026-11-20T10:01:00Z", "ordinal": 2, "type": "response_item",
+             "payload": {"type": "compaction", "id": "compact-response"}},
+            self.checkpoint_record("checkpoint-a", ordinal=3),
+            self.checkpoint_record("checkpoint-b", ordinal=4),
+        ]
+        duplicate = dict(records[-1], ordinal=5)
+        records.append(duplicate)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rollout.jsonl"
+            path.write_text("".join(json.dumps(record) + "\n" for record in records))
+            report = usage.build_report([usage.read_rollout(path)])
+        self.assertEqual(report["totals"]["compactions"], 1)
+        self.assertEqual(report["totals"]["worker_checkpoints"], 2)
+        self.assertIn("compactions", usage.format_table(report))
+        self.assertIn("checkpoints", usage.format_table(report))
+
+    def test_report_marks_compactions_unknown_when_no_record_exists(self):
+        report = usage.build_report([usage.read_rollout(ROOT_FILE)])
+        self.assertIsNone(report["totals"]["compactions"])
+        self.assertIn("unknown", usage.format_table(report))
+
+    def test_report_ignores_unfinished_and_non_checkpoint_messages(self):
+        records = [
+            {"timestamp": "2026-11-20T10:00:00Z", "ordinal": 0, "type": "session_meta",
+             "payload": {"id": "synthetic", "session_id": "synthetic", "cwd": "/work/proj"}},
+            self.checkpoint_record("unfinished", status="in_progress", ordinal=1),
+            self.checkpoint_record("other-outcome", outcome="ready-to-merge", ordinal=2),
+            self.checkpoint_record("user-message", role="user", ordinal=3),
+            self.checkpoint_record("nonfinal-message", phase="analysis", ordinal=4),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rollout.jsonl"
+            path.write_text("".join(json.dumps(record) + "\n" for record in records))
+            report = usage.build_report([usage.read_rollout(path)])
+        self.assertEqual(report["totals"]["worker_checkpoints"], 0)
+
+    def checkpoint_record(self, message_id, status="completed", outcome="checkpoint", role="assistant", ordinal=3,
+                          phase="final_answer"):
+        verdict = json.dumps({"outcome": outcome})
+        return {"timestamp": "2026-11-20T10:02:00Z", "ordinal": ordinal, "type": "response_item",
+                "payload": {"type": "message", "status": status, "id": message_id, "role": role,
+                            "phase": phase,
+                            "content": [{"type": "output_text", "text": verdict}]}}
 
 
 class SelectionTest(unittest.TestCase):

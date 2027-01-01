@@ -2003,8 +2003,14 @@ notes = "Port-only file."
 path = "scripts/run_evals.py"
 mode = "rewritten"
 upstream_sha256 = "6a088386725f4e9c65e23f9cc795482fcfdcace372f6b10e6d47bcbda22739c2"
-notes = "Runs `codex exec` in an isolated `CODEX_HOME` with the role files of the tree, instead of `claude -p`. The Codex graders and offline PM suite use port-specific actions. Usage comes from `scripts/usage.py`."
+notes = "Runs `codex exec` in an isolated `CODEX_HOME` with the role files of the tree, instead of `claude -p`. The Codex graders and offline PM suite use port-specific actions. Usage comes from `scripts/usage.py`; saved revisions use `scripts/compare_evals.py`."
 upstream_path = "scripts/run-evals.py"
+
+[[file]]
+path = "scripts/compare_evals.py"
+mode = "new"
+upstream_sha256 = ""
+notes = "port-only: compare matched saved revisions under one quota limit (#187)"
 
 [[file]]
 path = "tests/test_run_evals.py"
@@ -2289,3 +2295,75 @@ path = "evals/pm/pm-session-batch/verdicts.json"
 mode = "new"
 upstream_sha256 = ""
 notes = "Supplied worker and independent checker verdicts for the offline PM session."
+
+[[file]]
+path = "evals/candidates/189-pm/SKILL.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Offline PM instruction candidate."
+
+[[file]]
+path = "evals/candidates/189-pm/revert.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Conditional revert procedure for the PM candidate."
+
+[[file]]
+path = "evals/candidates/189-pm/deploy.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Conditional deployment procedure for the PM candidate."
+
+[[file]]
+path = "evals/candidates/189-pm/unattended.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Conditional unattended procedure for the PM candidate."
+
+[[file]]
+path = "tests/test_pm_candidate.py"
+mode = "new"
+upstream_sha256 = ""
+notes = "Checks for PM candidate size, links and recovery behavior."
+
+[[file]]
+path = "evals/candidates/190-worker/issue-worker.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Offline worker instruction candidate; retains the current role contract and uses short reference links."
+
+[[file]]
+path = "evals/candidates/190-worker/forge-worker.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Short routine forge lookup for the worker candidate."
+
+[[file]]
+path = "evals/candidates/190-worker/ste-card.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Short STE reference for routine worker prose."
+
+[[file]]
+path = "evals/candidates/190-worker/brief.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Shared field template for normal and escalation worker briefs."
+
+[[file]]
+path = "evals/candidates/190-worker/roles/issue-worker.toml"
+mode = "new"
+upstream_sha256 = ""
+notes = "Generated normal worker role candidate."
+
+[[file]]
+path = "evals/candidates/190-worker/roles/issue-worker-escalated.toml"
+mode = "new"
+upstream_sha256 = ""
+notes = "Generated escalation worker role candidate from the same instructions."
+
+[[file]]
+path = "tests/test_worker_candidate.py"
+mode = "new"
+upstream_sha256 = ""
+notes = "Checks worker candidate size limits, links, brief fields and role parity."

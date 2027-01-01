@@ -1034,7 +1034,12 @@ def comparison_group(records):
 
 
 def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
-    """Compare matched saved runs and defer every decision with incomplete evidence."""
+    """Compare saved runs and defer the decision when identity evidence is incomplete.
+
+    Each record requires revision, case and suite identities. Settings require model,
+    effort, RTK state, permission profile, fixture and fake forge identities.
+    Tool versions require Codex, Python and fake forge identities.
+    """
     result = {"decision": "defer", "reason": None, "cases": {}, "baseline_revision": None,
               "candidate_revision": None, "input_reduction": None, "quota_share": None}
     if quota_stopped or baseline.get("partial") or candidate.get("partial"):
@@ -1045,16 +1050,25 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
         result["reason"] = "one revision has no run records"
         return result
     versions = [row.get("tool_versions") for row in left + right]
-    if any(not isinstance(version, dict) or not version
-           or any(not isinstance(value, str) or not value.strip() for value in version.values())
+    if any(not isinstance(version, dict)
+           or not {"codex", "python", "fake_gh"}.issubset(version)
+           or any(not isinstance(value, str) or not value.strip() or value.strip() == "unknown"
+                  for value in version.values())
            for version in versions):
         result["reason"] = "tool version evidence is missing"
         return result
     if any(version != versions[0] for version in versions[1:]):
         result["reason"] = "tool versions do not match across revisions"
         return result
+    if any(not isinstance(row.get(field), str) or not row[field].strip() or row[field].strip() == "unknown"
+           for row in left + right for field in ("revision", "case", "suite")):
+        result["reason"] = "revision, case or suite identity is missing"
+        return result
+    if any(row["suite"] not in SUITES or row["suite"] != left[0]["suite"] for row in left + right):
+        result["reason"] = "selected suites do not match"
+        return result
     revisions = {r.get("revision") for r in left}, {r.get("revision") for r in right}
-    if any(len(values) != 1 or None in values or "unknown" in values for values in revisions):
+    if any(len(values) != 1 for values in revisions):
         result["reason"] = "revision identity is missing or inconsistent"
         return result
     result["baseline_revision"], result["candidate_revision"] = next(iter(revisions[0])), next(iter(revisions[1]))
@@ -1075,7 +1089,13 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
             result["reason"] = f"case {name} does not have three complete runs per revision"
             return result
         reference_settings = old[0].get("settings")
-        if not isinstance(reference_settings, dict) or any(r.get("settings") != reference_settings for r in old + new):
+        settings_fields = ("model", "effort", "rtk", "permission_profile", "fixture", "fake_forge")
+        if not isinstance(reference_settings, dict) or any(
+                not isinstance(reference_settings.get(field), str) or not reference_settings[field].strip()
+                or reference_settings[field].strip() == "unknown" for field in settings_fields):
+            result["reason"] = f"case {name} settings evidence is missing"
+            return result
+        if any(r.get("settings") != reference_settings for r in old + new):
             result["reason"] = f"case {name} settings do not match"
             return result
         complete = all(isinstance(r.get("usage"), dict)

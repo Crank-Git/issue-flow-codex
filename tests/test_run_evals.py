@@ -588,7 +588,7 @@ class ComparisonTest(unittest.TestCase):
         return {"revision": revision, "case": case, "run": run, "suite": "worker",
                 "tool_versions": {"codex": "0.166.0", "python": "3.13.1", "fake_gh": "fixture-v1"},
                 "settings": {"model": "m", "effort": "low", "rtk": "disabled",
-                             "permission_profile": "issue_flow", "fixture": "f"},
+                             "permission_profile": "issue_flow", "fixture": "f", "fake_forge": "fakegh"},
                 "outcome": "pass" if passed else "fail", "graders": [{"passed": passed}],
                 "usage": {"input": input_tokens, "cached_input": input_tokens - uncached,
                           "uncached_input": uncached, "output": output,
@@ -631,6 +631,39 @@ class ComparisonTest(unittest.TestCase):
     def test_missing_tool_versions_yield_no_decision(self):
         base, candidate = self.pair()
         del candidate["records"][0]["tool_versions"]
+        self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_incomplete_identity_yields_no_decision(self):
+        fields = {"tool_versions": ("codex", "python", "fake_gh"),
+                  "settings": ("model", "effort", "rtk", "permission_profile", "fixture", "fake_forge")}
+        for section, keys in fields.items():
+            for key in keys:
+                for value in (None, "", " ", "unknown", 1, [], {}):
+                    with self.subTest(section=section, key=key, value=value):
+                        base, candidate = self.pair()
+                        for row in base["records"] + candidate["records"]:
+                            if value is None:
+                                del row[section][key]
+                            else:
+                                row[section][key] = value
+                        self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_invalid_run_identity_yields_no_decision(self):
+        for key in ("revision", "case", "suite"):
+            for value in (None, "", " ", "unknown", 1, [], {}):
+                with self.subTest(key=key, value=value):
+                    base, candidate = self.pair()
+                    for row in base["records"]:
+                        row[key] = value
+                    if key != "revision":
+                        for row in candidate["records"]:
+                            row[key] = value
+                    self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_mismatched_suites_yield_no_decision(self):
+        base, candidate = self.pair()
+        for row in candidate["records"]:
+            row["suite"] = "pm"
         self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
 
     def test_incomplete_pair_yields_no_decision(self):

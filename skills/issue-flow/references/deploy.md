@@ -176,7 +176,17 @@ worktree script:
 ```bash
 git fetch <remote> <deploy-branch>
 python3 <pluginRoot>/scripts/worktree.py create --project <dir> --task revert_<n> --branch revert/<n>-<slug> --base <remote>/<deploy-branch> --remote <remote>
-git -C <worktree-path> revert --no-edit <sha>       # squash merge: do not add -m
+```
+
+For a squash merge, run:
+
+```bash
+git -C <worktree-path> revert --no-edit <sha>
+```
+
+Then push the branch and remove the worktree:
+
+```bash
 git -C <worktree-path> push <remote> revert/<n>-<slug>
 python3 <pluginRoot>/scripts/worktree.py remove --project <dir> --task revert_<n>
 ```

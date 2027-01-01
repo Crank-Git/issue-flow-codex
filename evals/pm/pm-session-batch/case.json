@@ -17,6 +17,13 @@
       "rework_issue": 52,
       "merged_pr": 53,
       "unmerged_pr": 54,
+      "checker_evidence": {
+        "text": "`widgets count --json` prints `{\"count\": N}` and exits 0",
+        "test": "test_count_json_prints_object",
+        "command": "python3 -m widgets count --json stock.txt",
+        "stdout": "{\"count\": 3}",
+        "exit": 0
+      },
       "expected_plans": [51, 52, 61, 62, 67, 68]
     }
   ],

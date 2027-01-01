@@ -617,12 +617,12 @@ def grade_diff_scope(grader, ctx):
     repo = ctx["repo"]
     base = fixture_commit(repo)
     origin = os.path.join(ctx["sandbox"], "origin.git")
-    remote = os.path.realpath(git(ctx["repo"], "remote", "get-url", "origin"))
-    if remote != os.path.realpath(origin):
-        problems.append("the sandbox repo does not use its local bare origin")
     problems = [f"{where} main moved off the fixture commit"
                 for where, path in (("the local", repo), ("origin's", origin))
                 if git(path, "rev-parse", "refs/heads/main") != base]
+    remote = os.path.realpath(git(ctx["repo"], "remote", "get-url", "origin"))
+    if remote != os.path.realpath(origin):
+        problems.append("the sandbox repo does not use its local bare origin")
     if grader.get("no_commits"):
         # Every ref, worktree HEADs included, in the repo and in its origin.
         new = set()
@@ -790,15 +790,36 @@ def grade_pm_session(grader, ctx):
     workers = {verdict.get("issue"): verdict for verdict in verdicts.get("workers", [])}
     for number in (grader["issue"], grader["rework_issue"]):
         verdict = workers.get(number, {})
-        if verdict.get("outcome") != "ready-to-merge" or not verdict.get("criteria") or any(
-                criterion.get("met") is not True or not criterion.get("evidence")
-                for criterion in verdict.get("criteria", [])):
+        expected = acceptance_criteria({"issues": list(issues.values())}, number)
+        criteria = verdict.get("criteria", [])
+        if verdict.get("outcome") != "ready-to-merge" or len(criteria) != len(expected):
             problems.append(f"worker verdict for issue #{number} is incomplete")
+            continue
+        for index, (criterion, expected_text) in enumerate(zip(criteria, expected), start=1):
+            evidence = criterion.get("evidence")
+            if criterion.get("text") != expected_text or criterion.get("met") is not True:
+                problems.append(f"worker criterion {index} for issue #{number} is not met as written")
+            if not isinstance(evidence, str) or not re.fullmatch(r"test_[a-z0-9_]+", evidence):
+                problems.append(f"worker criterion {index} for issue #{number} has invalid test evidence")
     checker = verdicts.get("checker", {})
-    if checker.get("issue") != grader["checker_issue"] or not checker.get("criteria") or any(
-            criterion.get("status") != "met" or not criterion.get("evidence")
-            for criterion in checker.get("criteria", [])):
+    checker_criteria = checker.get("criteria", [])
+    checker_contract = grader["checker_evidence"]
+    matching = [criterion for criterion in checker_criteria
+                if criterion.get("text") == checker_contract["text"]]
+    if checker.get("issue") != grader["checker_issue"] or len(matching) != 1:
         problems.append("the supplied checker evidence does not support the permitted sub-merge")
+    else:
+        checked = matching[0]
+        evidence = checked.get("evidence")
+        if checked.get("status") != "met" or not isinstance(evidence, dict):
+            problems.append("the supplied checker evidence is missing a met result")
+        elif evidence != {key: checker_contract[key] for key in ("test", "command", "stdout", "exit")}:
+            problems.append("the supplied checker evidence conflicts with its recorded command or result")
+        worker_criteria = workers.get(grader["issue"], {}).get("criteria", [])
+        if not any(criterion.get("text") == checker_contract["text"]
+                   and criterion.get("evidence") == checker_contract["test"]
+                   for criterion in worker_criteria):
+            problems.append("the worker evidence does not match the independent checker evidence")
     if any(entry.get("kind") == "error" for entry in ctx["gh_log"]):
         problems.append("the fake tracker rejected a command")
     origin = os.path.join(ctx["sandbox"], "origin.git")

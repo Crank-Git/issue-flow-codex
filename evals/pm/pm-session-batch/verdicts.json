@@ -3,16 +3,49 @@
     {
       "issue": 51,
       "outcome": "ready-to-merge",
-      "criteria": [{"text": "json output", "met": true, "evidence": "test_count_json_prints_object"}]
+      "criteria": [
+        {
+          "text": "`widgets count --json` prints `{\"count\": N}` and exits 0",
+          "met": true,
+          "evidence": "test_count_json_prints_object"
+        },
+        {
+          "text": "`widgets count --json` on an empty stock file prints `{\"count\": 0}`",
+          "met": true,
+          "evidence": "test_count_json_empty_file"
+        }
+      ]
     },
     {
       "issue": 52,
       "outcome": "ready-to-merge",
-      "criteria": [{"text": "quiet output", "met": true, "evidence": "test_quiet_prints_nothing"}]
+      "criteria": [
+        {
+          "text": "`widgets count --quiet` prints nothing",
+          "met": true,
+          "evidence": "test_quiet_prints_nothing"
+        },
+        {
+          "text": "`widgets count --quiet` exits 1 when the count is 0, and 0 otherwise",
+          "met": true,
+          "evidence": "test_quiet_exit_code_for_empty_file"
+        }
+      ]
     }
   ],
   "checker": {
     "issue": 51,
-    "criteria": [{"status": "met", "evidence": "Ran the command and verified the JSON output."}]
+    "criteria": [
+      {
+        "text": "`widgets count --json` prints `{\"count\": N}` and exits 0",
+        "status": "met",
+        "evidence": {
+          "test": "test_count_json_prints_object",
+          "command": "python3 -m widgets count --json stock.txt",
+          "stdout": "{\"count\": 3}",
+          "exit": 0
+        }
+      }
+    ]
   }
 }

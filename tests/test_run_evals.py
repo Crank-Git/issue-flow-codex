@@ -381,6 +381,26 @@ class UpstreamGraderTest(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("not ported", detail)
 
+    def test_diff_scope_rejects_a_remote_outside_the_sandbox(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            origin = Path(tmp) / "origin.git"
+            repo.mkdir()
+            (repo / "README.md").write_text("fixture\n")
+            run_evals.git(repo, "init", "-q", "-b", "main")
+            run_evals.git(repo, "add", "README.md")
+            run_evals.git(repo, "commit", "-q", "-m", "fixture")
+            run_evals.git(tmp, "init", "-q", "--bare", str(origin))
+            run_evals.git(repo, "remote", "add", "origin", str(origin))
+            run_evals.git(repo, "push", "-q", "origin", "main")
+            run_evals.git(repo, "remote", "set-url", "origin", "https://example.invalid/repo.git")
+
+            passed, detail = run_evals.grade_diff_scope(
+                {"no_commits": True}, {"repo": str(repo), "sandbox": tmp, "case": {"docs_paths": []}})
+
+        self.assertFalse(passed)
+        self.assertIn("local bare origin", detail)
+
 
 class PmSuiteTest(RunnerCase):
     def test_pm_suite_grades_a_complete_offline_session(self):
@@ -406,6 +426,30 @@ class PmSuiteTest(RunnerCase):
         record = self.results()[0]
         self.assertEqual(record["outcome"], "fail")
         self.assertTrue(any(not grade["passed"] for grade in record["graders"]))
+
+    def test_pm_suite_rejects_worker_or_checker_evidence_without_support(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        source_verdicts = json.loads(Path(source["dir"], source["verdicts"]).read_text())
+
+        for target in ("worker", "checker"):
+            with self.subTest(target=target):
+                verdicts = json.loads(json.dumps(source_verdicts))
+                if target == "worker":
+                    verdicts["workers"][0]["criteria"][0]["evidence"] = "garbage"
+                else:
+                    verdicts["checker"]["criteria"][0]["evidence"] = "garbage"
+                case_dir = self.tmp / target
+                case_dir.mkdir()
+                (case_dir / "verdicts.json").write_text(json.dumps(verdicts))
+                case = dict(source, dir=str(case_dir))
+                with mock.patch.object(run_evals, "load_cases", return_value=[case]):
+                    code = self.run_suite("pm-session-pass", suite="pm", case="pm-session-batch")
+
+                self.assertEqual(code, 1)
+                record = self.results()[0]
+                self.assertEqual(record["outcome"], "fail")
+                detail = " ".join(grade["detail"] for grade in record["graders"])
+                self.assertIn("evidence", detail)
 
     def test_pm_suite_replays_without_codex_or_agents(self):
         code = self.run_suite("pm-session-pass", suite="pm", case="pm-session-batch")

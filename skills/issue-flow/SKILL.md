@@ -836,6 +836,8 @@ Triggered by a worker's `FINAL_ANSWER` with its verdict — read it as above. Th
 
   **Anything that goes back to the worker** (an unevidenced criterion, a criterion that the check finds `unmet` or `unclear`, a missed practice, a review comment, a mechanical conflict) goes back by **`followup_task` to `worker_<n>`** (the `task_name` from Stage B step 5) — it still holds its worktree and its branch, so nothing is re-pointed. Never use `send_message` for this: it queues text and starts no turn, so the worker would never act on it. Then call `wait_agent` as in *Reading a worker verdict*. Spawn a fresh worker only if the old one is gone (`list_agents` no longer shows it). If its worktree still exists, first run `python3 <pluginRoot>/scripts/worktree.py remove --project <dir> --task worker_<n>`. Then create its worktree with `--base <remote>/issue/<n>-<slug>`, never the integration branch: a new branch from the integration branch would drop the PR's commits. Keep the worktree until the issue is `status:batched` or terminally parked — **except on `checkpoint`**, which removes the worktree immediately (the status label is left untouched and the replacement worker gets a new tree from `worktree.py create`; see Stage C1). See [references/issue-worker.md](references/issue-worker.md).
 
+  When a batch member returns to the worker for a defect, post one comment on the batch tracking issue. Set its first line to `rework: #<n>, <defect type>`. Keep the defect description short enough to compare with another batch. Do not record a conflict as rework. Do not record a permission refusal as rework.
+
   **Escalation.** A worker that cannot finish its issue gets one attempt by an escalation worker on the same branch. The escalation worker uses the role `issue_worker_escalated`. There are two triggers, and no others:
   1. **The re-check fails.** The criteria check (step 1c, or the standalone gate) found an `unmet` or `unclear` criterion, the worker had its one rework round, and the re-check on the new head still finds one.
   2. **The worker returns `blocked` for a technical reason** (the `blocked` bullet above).
@@ -938,6 +940,11 @@ parked work is entangled. That call is the PM's.
 6. **Close member issues.** If dev is the default branch, `Closes #` handles it; if not, close each member manually with a comment linking the batch PR. Close the batch tracking issue; the epic closes when its last child does. Clear lingering status labels.
 7. Tear down: sweep for leftovers with `git worktree list --porcelain`. Run `worktree.py remove --project <dir> --task <task_name> --merged` for every `.worktrees/` entry on this batch's `issue/*` branches whose sub-merge you verified (a worker you tracked was removed at its sub-merge; the sweep catches the rest, such as a tree that a killed session left). Omit `--merged` for a tree whose sub-merge you did not verify, then `git worktree prune`, and delete the integration branch (the merge did if `--delete-branch`).
 8. **Keep the spec honest** (when the project has one — see [spec-maintenance.md](references/spec-maintenance.md)): append a dated line to `docs/specs/spec.md` § Changelog for every scope decision this batch involved (ship-partial, an answered product question, a hotfix that changed behaviour), advance any fully-closed feature to `status: built`, and file a `type:spec-update` issue when the **documented behaviour** anywhere under `docs/specs/` actually diverged from what shipped — a `features/*.md`, or `spec.md`'s Terms, data model or cross-cutting concerns, which every worker and `spec-to-issues` read the same way. **Record any decision with lasting technical rationale as an ADR** in `docs/adr/` — a gate dispute resolved one way over another, an approach chosen against a considered alternative, a worker finding flagged `adr-worthy` — per [spec-maintenance.md](references/spec-maintenance.md); a `Carried forward` comment dies with the batch, an ADR does not, and ADRs apply even on a project with no spec. What does **not** earn one: a routine implementation choice, a decision already in the spec, anything with no alternative that was seriously considered — an ADR per batch is the churn signal, not the goal. Commit it all with the batch.
+8b. **Propose a check for a repeated defect.** Read the `rework:` comments on this batch issue and on the ten batches that closed before it. If a defect type appears in both, quote both comments in one proposal on this batch issue. Propose one lint rule, hook, test, or one rule for `docs/rules/quality.md`.
+
+   Ask the operator to approve the proposal. List the unanswered question in the digest. Keep the merged batch issue's current status. Do not add the check before approval. After approval, file an issue for a later batch only when the operator asks.
+
+   If the project has no `docs/rules/quality.md`, state that a new file must also include the default rules from [scaffold.md](../project-planner/references/scaffold.md). A defect in the eleventh earlier batch does not qualify.
 9. Post a **status digest** (Stage E reporting). Hand off to **Stage D** if a deploy target exists.
 
 **Promotion to live** (dev ≠ live): never automatic. On user request, open a `dev → live` PR through the same gates.
@@ -1028,7 +1035,12 @@ Run these steps in order.
    - **`code-regression`** → open a `priority:high` `type:hotfix` `status:ready`
      **hotfix issue** linking the failed deploy, the commit, and the cause. Hotfixes
      bypass batching — schedule a standalone worker immediately (`ci: run`, PR straight
-     to dev).
+     to dev). If a merge caused the failure, prepare a revert pull request in its own
+     worktree when the revert is clean. Offer both paths to the operator. Wait for an
+     explicit choice before the revert merge. Follow [references/deploy.md](references/deploy.md)
+     for merge and squash reverts. Report later merges and any database migration in the
+     offer. A code revert leaves the migration in place. A conflict or external failure
+     produces no revert pull request.
    - **`config` / `secret` / `quota` / `infra`** (not a code fix) → this needs human
      input. **Park it as a comment, not a second label:** `status:deploy-failed` stays the
      issue's single `status:` label, and the request for human input is a comment that names
@@ -1045,7 +1057,8 @@ Run these steps in order.
      **not** in the `status:needs-feedback` gather at Stage A step 4, so it reaches the user
      only through the feedback-policy surfacing above. Do that surfacing; nothing else will.
 4. **Clear it when the fix deploys.** When the hotfix's own Stage D returns `verified`,
-   remove `status:deploy-failed` from the tracking issue and comment the resolution.
+   remove `status:deploy-failed` from the tracking issue and comment the resolution. A
+   verified revert keeps `status:deploy-failed` until the hotfix deploy passes.
 
 A deploy is **done only when verified** (or parked for the user) — not when the build
 merely succeeds.

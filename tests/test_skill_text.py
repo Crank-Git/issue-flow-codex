@@ -69,6 +69,41 @@ class PlannerHandoffTextTest(unittest.TestCase):
         self.assertIn("complete the remaining steps for a human merge once", unattended)
         self.assertIn("finish its remaining tracker and run-count steps once", text)
 
+    def test_batch_gate_proposes_checks_for_repeated_rework_defects(self):
+        gate = section("SKILL.md", "### C2 — Batch gate", "**Promotion to live**")
+        self.assertIn("the ten batches that closed before it", gate)
+        self.assertIn("quote both comments", gate)
+        self.assertIn("Do not add the check before approval", gate)
+        self.assertIn("default rules", gate)
+        self.assertIn("eleventh earlier batch does not qualify", gate)
+
+    def test_deploy_failure_offers_hotfix_and_gated_revert(self):
+        deploy = section("SKILL.md", "### Deploy failed", "## Stage E")
+        self.assertIn("prepare a revert pull request", deploy)
+        self.assertIn("conflict", deploy)
+        self.assertIn("explicit choice", deploy)
+        self.assertIn("status:deploy-failed", deploy)
+
+    def test_revert_steps_preserve_the_deployment_failure_signal(self):
+        text = (SKILL_DIR / "references" / "deploy.md").read_text()
+        revert = text.split("## Revert a merge that broke a deploy", 1)[1].split(
+            "## Starting a deploy", 1)[0]
+        self.assertIn("git -C <worktree-path> revert -m 1", revert)
+        self.assertIn("For a squash merge, run", revert)
+        self.assertIn("worktree.py remove", revert)
+        self.assertIn("revert --abort", revert)
+        self.assertIn("If the revert conflicts", revert)
+        self.assertIn("If the cause is external", revert)
+        self.assertIn("`status:deploy-failed` on the tracking issue", revert)
+        self.assertIn("deployment passes verification", revert)
+
+    def test_records_defect_rework_without_recording_conflicts_or_refusals(self):
+        rework = section("SKILL.md", "  **Anything that goes back to the worker**",
+                         "  **Escalation.**")
+        self.assertIn("rework: #<n>, <defect type>", rework)
+        self.assertIn("Do not record a conflict as rework", rework)
+        self.assertIn("Do not record a permission refusal as rework", rework)
+
     def test_unattended_profile_uses_committed_config_and_valid_run_length(self):
         text = (SKILL_DIR / "references" / "session-config.md").read_text()
         profile = text.split("## unattended runs", 1)[1].split("## deploy", 1)[0]

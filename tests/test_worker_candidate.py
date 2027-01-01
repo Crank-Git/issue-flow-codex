@@ -1,6 +1,10 @@
 """Checks for the offline worker instruction candidate."""
 
+import json
+import os
 import re
+import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +18,54 @@ import build_roles
 
 
 class WorkerCandidateTest(unittest.TestCase):
+    fake_cli = """
+import json
+import pathlib
+import sys
+
+tool, *args = sys.argv[1:]
+result = {"tool": tool, "args": args}
+if tool == "gh" and args[:2] == ["pr", "create"]:
+    result.update({
+        "draft": "--draft" in args,
+        "base": args[args.index("--base") + 1],
+        "head": args[args.index("--head") + 1],
+        "title": args[args.index("--title") + 1],
+        "body": pathlib.Path(args[args.index("--body-file") + 1]).read_text(),
+    })
+elif tool == "gh" and args[:2] == ["pr", "list"]:
+    result["head"] = args[args.index("--head") + 1]
+    result["state"] = args[args.index("--state") + 1]
+elif tool == "tea" and args[:1] == ["api"] and "--data" in args:
+    result["payload"] = json.loads(pathlib.Path(args[args.index("--data") + 1][1:]).read_text())
+elif tool == "tea" and args[:1] == ["api"]:
+    result["route"] = args[1]
+    result["prs"] = [{"number": 209, "head": {"ref": "issue/190-worker-candidate"},
+                      "base": {"ref": "epic/185-context-fixes"}}]
+print(json.dumps(result))
+"""
+
+    def run_fake_cli(self, tool, args):
+        result = subprocess.run(
+            [sys.executable, "-c", self.fake_cli, tool, *args],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "GH_NO_UPDATE_NOTIFIER": "1"},
+        )
+        return json.loads(result.stdout)
+
+    def documented_command(self, prefix, replacements, pipeline=False):
+        forge = (CANDIDATE / "forge-worker.md").read_text(encoding="utf-8")
+        blocks = re.findall(r"```bash\n(.*?)```", forge, re.S)
+        line = next(line for block in blocks for line in block.splitlines()
+                    if line.lstrip().startswith(prefix))
+        command = line.split(" | ", 1)[1] if pipeline else line.split(" | ", 1)[0]
+        args = shlex.split(command)
+        for key, value in replacements.items():
+            args = [arg.replace(key, value) for arg in args]
+        return args[1:]
+
     def assert_reference_limits(self, root):
         self.assertLessEqual((root / "forge-worker.md").stat().st_size, 12_000)
         self.assertLessEqual((root / "ste-card.md").stat().st_size, 2_500)
@@ -97,9 +149,79 @@ class WorkerCandidateTest(unittest.TestCase):
 
     def test_short_forge_reference_covers_both_forges_and_worker_gates(self):
         forge = (CANDIDATE / "forge-worker.md").read_text(encoding="utf-8")
-        for phrase in ("GitHub", "Gitea", "trusted", "body-file", "draft", "[skip ci]",
-                       "branch", "full forge reference", "author"):
+        for phrase in ("GitHub", "Gitea", "trusted", "body-file", "--rawfile", "draft", "[skip ci]",
+                       "--base", "--head", "branch", "full forge reference", "author"):
             self.assertIn(phrase.lower(), forge.lower())
+
+    def test_fake_github_cli_receives_the_draft_head_base_and_body(self):
+        with tempfile.TemporaryDirectory() as directory:
+            body_path = Path(directory) / "body.md"
+            body_path.write_text("Issue #190 body.\n", encoding="utf-8")
+            result = self.run_fake_cli("gh", self.documented_command("gh pr create", {
+                "<base>": "epic/185-context-fixes",
+                "<branch>": "issue/190-worker-candidate",
+                "<title>": "Worker candidate",
+                "<path>": str(body_path),
+            }))
+            lookup = self.run_fake_cli("gh", self.documented_command("gh pr list", {
+                "<n>": "190", "<slug>": "worker-candidate",
+            }))
+        self.assertTrue(result["draft"])
+        self.assertEqual(result["base"], "epic/185-context-fixes")
+        self.assertEqual(result["head"], "issue/190-worker-candidate")
+        self.assertEqual(result["body"], "Issue #190 body.\n")
+        self.assertEqual(lookup["head"], "issue/190-worker-candidate")
+        self.assertEqual(lookup["state"], "open")
+
+    def test_fake_gitea_cli_receives_the_wip_draft_payload_and_finds_its_branch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            body_path = Path(directory) / "body.md"
+            body_path.write_text("Issue #190 body.\n", encoding="utf-8")
+            payload_path = Path(directory) / "pr.json"
+            payload_path.write_text(json.dumps({
+                "title": "WIP: Worker candidate",
+                "head": "issue/190-worker-candidate",
+                "base": "epic/185-context-fixes",
+                "body": body_path.read_text(encoding="utf-8"),
+            }), encoding="utf-8")
+            created = self.run_fake_cli("tea", self.documented_command("tea api -X POST", {
+                "{owner}": "example", "{repo}": "repo", "<json>": str(payload_path),
+            }))
+            listed = self.run_fake_cli("tea", self.documented_command("tea api '", {
+                "{owner}": "example", "{repo}": "repo",
+            }))
+            lookup = subprocess.run(
+                ["jq", *self.documented_command("tea api '", {
+                    "<n>": "190", "<slug>": "worker-candidate",
+                }, pipeline=True)],
+                input=json.dumps(listed["prs"]),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(created["payload"], {
+            "title": "WIP: Worker candidate",
+            "head": "issue/190-worker-candidate",
+            "base": "epic/185-context-fixes",
+            "body": "Issue #190 body.\n",
+        })
+        self.assertEqual(listed["route"], "/repos/example/repo/pulls?state=open&limit=50&page=1")
+        self.assertEqual(listed["prs"][0]["head"]["ref"], "issue/190-worker-candidate")
+        self.assertEqual(listed["prs"][0]["base"]["ref"], "epic/185-context-fixes")
+        self.assertEqual(lookup.stdout.splitlines(), ["1", "209"])
+
+    def test_missing_forge_operation_uses_the_full_reference(self):
+        instructions = (CANDIDATE / "issue-worker.md").read_text(encoding="utf-8")
+        short = (CANDIDATE / "forge-worker.md").read_text(encoding="utf-8")
+        match = re.search(r"\[full forge reference\]\(([^)]+)\)", instructions)
+        self.assertIsNotNone(match)
+        fallback = (CANDIDATE / "roles" / match.group(1)).resolve()
+        full = fallback.read_text(encoding="utf-8")
+        operation = "forge.pr.thread.resolve"
+        self.assertRegex(instructions, r"If the lookup lacks an\s+operation, stop that action")
+        self.assertNotIn(operation, short)
+        self.assertIn(operation, full)
+        self.assertTrue(fallback.is_file())
 
 
 if __name__ == "__main__":

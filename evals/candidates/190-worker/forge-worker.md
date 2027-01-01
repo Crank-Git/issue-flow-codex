@@ -31,8 +31,8 @@ For `ci: skip`, create a draft targeting the brief's base. For `ci: run`, create
 PR. GitHub commands:
 
 ```bash
-gh pr create --draft --base <base> --title "<title>" --body-file <path>
-gh pr create --base <base> --title "<title>" --body-file <path>
+gh pr create --draft --base <base> --head <branch> --title "<title>" --body-file <path>
+gh pr create --base <base> --head <branch> --title "<title>" --body-file <path>
 ```
 
 Use the first command for a draft and the second for a normal PR. On Gitea, write the

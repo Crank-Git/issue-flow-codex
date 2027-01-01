@@ -283,16 +283,11 @@ class RecordTest(RunnerCase):
         self.assertEqual(record["outcome"], "error")
         self.assertEqual(record["error"], "codex exit 4: boom")
 
-    def test_replaced_auth_link_copies_the_token_back_to_the_operator_file(self):
+    def test_replaced_auth_link_leaves_the_operator_file_alone(self):
         auth = self.home / ".codex" / "auth.json"
-        auth.chmod(0o644)
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
-            self.run_suite("replace-auth")
-        self.assertEqual(auth.read_text(), '{"token": "refreshed"}')
-        self.assertFalse(auth.is_symlink())
-        self.assertEqual(auth.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(len(stderr.getvalue().splitlines()), 1)
+        self.run_suite("replace-auth")
+        self.assertEqual(auth.read_text(), '{"token": "secret"}')
+        self.assertTrue(auth.is_file())
 
     def test_unchanged_auth_link_leaves_the_operator_file_alone(self):
         stderr = io.StringIO()
@@ -672,6 +667,27 @@ class ComparisonTest(unittest.TestCase):
         self.assertEqual(result["decision"], "adopt")
         self.assertEqual(result["cases"][self.CASE]["baseline"]["median_input"], 100)
         self.assertEqual(result["cases"][self.CASE]["candidate"]["median_uncached_plus_output"], 50)
+
+    def test_instruction_variants_compare_with_one_runner_revision(self):
+        baseline, candidate = self.pair()
+        for row in baseline["records"]:
+            row.update(revision="same-runner", instruction_variant="baseline",
+                       instruction_revision="baseline-hash")
+        for row in candidate["records"]:
+            row.update(revision="same-runner", instruction_variant="candidate",
+                       instruction_revision="candidate-hash")
+        result = run_evals.compare_results(baseline, candidate)
+        self.assertEqual(result["decision"], "adopt")
+        self.assertEqual(result["baseline_instruction_revision"], "baseline-hash")
+
+    def test_instruction_comparison_rejects_a_changed_fixed_model(self):
+        baseline, candidate = self.pair()
+        for row in baseline["records"]:
+            row.update(instruction_variant="baseline", instruction_revision="baseline-hash")
+        for row in candidate["records"]:
+            row.update(instruction_variant="candidate", instruction_revision="candidate-hash")
+            row["settings"]["model"] = "other-model"
+        self.assertIn("settings do not match", run_evals.compare_results(baseline, candidate)["reason"])
 
     def test_comparison_defers_when_records_claim_only_a_verdict_grader(self):
         base, candidate = self.pair()

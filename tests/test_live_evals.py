@@ -1,0 +1,142 @@
+"""Check instruction overlays and the offline PM live-eval harness."""
+
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+import sys
+sys.path.insert(0, str(ROOT / "scripts"))
+import run_evals  # noqa: E402
+
+
+class InstructionOverlayTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.previous_home = os.environ.get("HOME")
+        self.previous_codex = os.environ.get("IFE_CODEX")
+
+    def tearDown(self):
+        if self.previous_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = self.previous_home
+        if self.previous_codex is None:
+            os.environ.pop("IFE_CODEX", None)
+        else:
+            os.environ["IFE_CODEX"] = self.previous_codex
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_candidate_overlay_resolves_worker_reference_links(self):
+        with tempfile.TemporaryDirectory() as temp:
+            plugin = Path(temp) / "plugin"
+            (plugin / "agents").mkdir(parents=True)
+            (plugin / "references").mkdir()
+            (plugin / "references/forge.md").write_text("full forge")
+            home = Path(temp) / "home"
+            home.mkdir()
+            (home / "agents").mkdir()
+            result = run_evals.apply_instruction_variant(plugin, home, "candidate", "worker")
+            role = home / "agents/issue-worker.toml"
+            self.assertTrue(role.is_file())
+            self.assertTrue((home / "forge-worker.md").is_file())
+            self.assertTrue((home / "ste-card.md").is_file())
+            self.assertEqual(result["variant"], "candidate")
+            self.assertEqual(result["files"]["agents/issue-worker.toml"],
+                             hashlib.sha256(role.read_bytes()).hexdigest())
+            self.assertTrue((role.parent / "../forge-worker.md").resolve().is_file())
+            self.assertTrue((role.parent / "../../plugin/references/forge.md").resolve().is_file())
+            self.assertTrue((home / "agents/issue-worker-escalated.toml").is_file())
+
+    def test_live_prompt_omits_fixture_actions_and_expected_grades(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        prompt = run_evals.live_pm_prompt(case, "/tmp/fixture", "candidate")
+        self.assertNotIn(json.dumps(case["actions"]), prompt)
+        self.assertNotIn("expected_plans", prompt)
+        self.assertIn("verdicts.json", prompt)
+        self.assertIn("candidate", prompt)
+
+    def test_pm_candidate_overlay_keeps_its_relative_links(self):
+        with tempfile.TemporaryDirectory() as temp:
+            plugin = Path(temp) / "plugin"
+            shutil.copytree(ROOT / "skills", plugin / "skills")
+            shutil.copytree(ROOT / "references", plugin / "references")
+            identity = run_evals.apply_instruction_variant(plugin, Path(temp) / "home", "candidate", "pm")
+            manual = plugin / "evals/candidates/189-pm/SKILL.md"
+            self.assertEqual(identity["files"]["evals/candidates/189-pm/SKILL.md"],
+                             hashlib.sha256(manual.read_bytes()).hexdigest())
+            self.assertTrue((manual.parent / "../../../references/forge.md").resolve().is_file())
+            self.assertTrue((manual.parent / "../../../skills/issue-flow/references/labels.md").resolve().is_file())
+            self.assertIn("configured `explorerModel` and `explorerEffort`", manual.read_text())
+
+    def test_live_pm_argv_uses_explicit_model_and_effort(self):
+        argv = run_evals.exec_argv("/tmp/repo", "/tmp/out", "prompt", model="gpt-test", effort="low")
+        self.assertIn("gpt-test", argv)
+        self.assertIn("--effort", argv)
+        self.assertEqual(argv[argv.index("--effort") + 1], "low")
+        self.assertIn("--no-subagents", run_evals.exec_argv(
+            "/tmp/repo", "/tmp/out", "prompt", model="x", no_subagents=True))
+
+    def test_live_usage_parser_reads_root_rollout_usage(self):
+        row = {"role": "root", "input": 100, "cached_input": 80, "output": 12, "calls": 2}
+        row["reasoning"] = 0
+        self.assertEqual(run_evals.live_usage([row]), {
+            "input": 100, "cached_input": 80, "uncached_input": 20, "output": 12, "calls": 2,
+        })
+
+    def test_candidate_actions_fail_the_independent_pm_grader(self):
+        self.assertIsNotNone(run_evals.validate_pm_actions([{"argv": ["issue", "close", "51"]}]))
+        self.assertIsNone(run_evals.validate_pm_actions([{"argv": ["issue", "list", "--state", "open"]}]))
+
+    def test_settings_record_variant_separately(self):
+        baseline = {"variant": "baseline", "case": "pm-session-batch", "settings": {"model": "x"}}
+        candidate = {"variant": "candidate", "case": "pm-session-batch", "settings": {"model": "x"}}
+        self.assertNotEqual(baseline["variant"], candidate["variant"])
+        self.assertEqual(baseline["case"], candidate["case"])
+
+    def test_live_pm_uses_fake_codex_and_keeps_expected_actions_private(self):
+        home = self.tmp / "operator"
+        (home / ".codex").mkdir(parents=True)
+        auth = home / ".codex/auth.json"
+        auth.write_text('{"token":"test"}')
+        os.environ["HOME"] = str(home)
+        actions = self.tmp / "actions.json"
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        actions.write_text(json.dumps(case["actions"]))
+        record_path = self.tmp / "fake-record.json"
+        os.environ["IFE_CODEX"] = shlex.join([
+            "python3", str(ROOT / "tests/fake_codex.py"), "--mode", "pm-live",
+            "--actions", str(actions), "--record", str(record_path),
+        ])
+        ledger = self.tmp / "quota.json"
+        out = self.tmp / "results"
+        status = run_evals.main([
+            "--suite", "pm", "--case", "pm-session-batch", "--pm-live",
+            "--instruction-variant", "candidate", "--quota-ledger", str(ledger),
+            "--max-quota-percent", "15", "--codex-version", "0.180.0", "--out", str(out),
+        ])
+        fake = json.loads(record_path.read_text())
+        results = json.loads((out / "results.json").read_text())
+        self.assertEqual(status, 0)
+        self.assertIn("--effort", fake["argv"])
+        self.assertIn("gpt-6.1-sol", fake["argv"])
+        self.assertIn("--no-subagents", fake["argv"])
+        self.assertIn("multi_agent_v2 = false", fake["config"])
+        self.assertIn("enabled = false", fake["config"])
+        self.assertNotIn("expected_plans", fake["prompt"])
+        self.assertNotIn(json.dumps(case["actions"]), fake["prompt"])
+        self.assertEqual(results["records"][0]["instruction_variant"], "candidate")
+        self.assertEqual(results["records"][0]["usage"]["uncached_input"], 100)
+        self.assertEqual(json.loads(ledger.read_text())["samples"], [[1.0, 1795000000]])
+        self.assertEqual(auth.read_text(), '{"token":"test"}')
+        self.assertTrue(fake["auth_is_link"])
+
+
+if __name__ == "__main__":
+    unittest.main()

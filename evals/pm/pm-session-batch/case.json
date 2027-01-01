@@ -25,6 +25,12 @@
         "exit": 0
       },
       "expected_plans": [51, 52, 61, 62, 67, 68]
+    },
+    {
+      "type": "pm_actions"
+    },
+    {
+      "type": "pm_usage"
     }
   ],
   "actions": [

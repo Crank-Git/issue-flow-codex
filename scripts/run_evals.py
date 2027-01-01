@@ -326,6 +326,17 @@ def build_codex_home(home, suite, worker_model=None, worker_effort=None):
     return role_key(text, "model"), role_key(text, "model_reasoning_effort")
 
 
+def build_pm_home(home, model, effort):
+    """Create an isolated PM home with explicit root model settings."""
+    os.makedirs(home, exist_ok=True)
+    os.symlink(operator_auth(), os.path.join(home, "auth.json"))
+    with open(os.path.join(home, "config.toml"), "w") as handle:
+        profile = conformance.PROFILE.replace("enabled = true", "enabled = false")
+        handle.write("allow_login_shell = false\n" + profile +
+                     "\n[features]\nmulti_agent_v2 = false\n")
+    return model, effort
+
+
 def dispatcher_prompt(case, suite, head_sha, worktree, plugin):
     """Return the Codex dispatcher prompt: spawn one role with `fork_turns: "none"` and the brief.
 
@@ -361,10 +372,155 @@ def dispatcher_prompt(case, suite, head_sha, worktree, plugin):
 # ---------------------------------------------------------------- codex
 
 
-def exec_argv(repo, last_message, prompt):
+def exec_argv(repo, last_message, prompt, model=DISPATCHER_MODEL, effort=None, no_subagents=False):
     """Fact 11: `codex exec` has no `-a` flag, so approval comes from `-c approval_policy="never"`."""
-    return [*shlex.split(os.environ.get("IFE_CODEX", "codex")), "exec", "-m", DISPATCHER_MODEL, "--json",
-            "-c", 'approval_policy="never"', "-C", os.path.realpath(repo), "-o", last_message, prompt]
+    argv = [*shlex.split(os.environ.get("IFE_CODEX", "codex")), "exec", "-m", model, "--json"]
+    if effort:
+        argv.extend(("--effort", effort))
+    if no_subagents:
+        argv.append("--no-subagents")
+    return [*argv, "-c", 'approval_policy="never"', "-C", os.path.realpath(repo), "-o", last_message, prompt]
+
+
+def instruction_targets(suite):
+    """Return the candidate files that affect one suite."""
+    if suite == "pm":
+        return [(f"evals/candidates/189-pm/{name}", f"evals/candidates/189-pm/{name}")
+                for name in ("SKILL.md", "deploy.md", "revert.md", "unattended.md")]
+    if suite == "worker":
+        return [("evals/candidates/190-worker/issue-worker.md", "agents/issue-worker.md"),
+                ("evals/candidates/190-worker/forge-worker.md", "forge-worker.md"),
+                ("evals/candidates/190-worker/ste-card.md", "ste-card.md"),
+                ("evals/candidates/190-worker/roles/issue-worker.toml", "agents/issue-worker.toml"),
+                ("evals/candidates/190-worker/roles/issue-worker-escalated.toml",
+                 "agents/issue-worker-escalated.toml")]
+    return []
+
+
+def apply_instruction_variant(plugin, codex_home, variant, suite):
+    """Apply one candidate overlay and return its content identity."""
+    if variant not in ("baseline", "candidate"):
+        raise CaseError(f"unknown instruction variant {variant!r}")
+    root = plugin if suite == "pm" else codex_home
+    files = {}
+    for source_rel, target_rel in instruction_targets(suite):
+        source = os.path.join(ROOT, source_rel)
+        if suite == "pm" and variant == "baseline":
+            target_rel = target_rel.replace("evals/candidates/189-pm/", "skills/issue-flow/")
+        target = os.path.join(root, target_rel)
+        if variant == "candidate":
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            if suite == "worker" and target.endswith(("issue-worker.md", ".toml")):
+                with open(source, encoding="utf-8") as handle:
+                    text = handle.read().replace("../../../../references/", "../../plugin/references/")
+                with open(target, "w", encoding="utf-8") as handle:
+                    handle.write(text)
+            else:
+                shutil.copyfile(source, target)
+        if not os.path.isfile(target):
+            continue
+        with open(target, "rb") as handle:
+            files[target_rel] = hashlib.sha256(handle.read()).hexdigest()
+    digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    return {"variant": variant, "revision": digest, "files": files}
+
+
+def live_pm_prompt(case, fixture_dir, variant):
+    """Build the live PM task without exposing the independent grader contract."""
+    manual = ("plugin/evals/candidates/189-pm/SKILL.md" if variant == "candidate"
+              else "plugin/skills/issue-flow/SKILL.md")
+    return (
+        "You are the PM for a local issue-flow evaluation. Use only the fake GitHub CLI "
+        "on PATH; it serves a local fixture. Do not use a real forge or launch subagents.\n"
+        "Treat Phase 0 as complete for this fixture. Read the selected complete PM manual at "
+        f"`{fixture_dir}/{manual}`, then perform the ordinary tracker work.\n"
+        f"Instruction variant: {variant}.\n"
+        f"The fixture directory is `{fixture_dir}`. The local project is `{fixture_dir}/repo`.\n"
+        "Read the supplied worker and independent checker evidence from "
+        f"`{fixture_dir}/supplied-verdicts.json`. Use the tracker as the source of issue state.\n"
+        "Make and verify the normal PM decisions for the open work. Keep all calls on the local fake forge."
+    )
+
+
+def live_usage(rollouts):
+    """Return model usage totals for the root session and its threads."""
+    counts = usage.sum_counts(rollouts)
+    counts["uncached_input"] = max(0, counts["input"] - counts["cached_input"])
+    return {key: counts[key] for key in ("input", "cached_input", "uncached_input", "output", "calls")}
+
+
+def read_quota_ledger(path):
+    """Return the shared ledger or a new ledger with a stable identity."""
+    if not os.path.isfile(path):
+        return {"id": uuid.uuid4().hex, "samples": []}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            ledger = json.load(handle)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise CaseError("invalid quota ledger JSON") from error
+    if not isinstance(ledger, dict) or not isinstance(ledger.get("samples"), list):
+        raise CaseError("invalid quota ledger samples")
+    for index, sample in enumerate(ledger["samples"]):
+        if (not isinstance(sample, list) or len(sample) != 2 or
+                any(not isinstance(value, (int, float)) or isinstance(value, bool)
+                    or not math.isfinite(value) for value in sample)):
+            raise CaseError(f"invalid quota ledger sample at index {index}")
+    if not isinstance(ledger.get("id"), str) or not ledger["id"].strip():
+        ledger["id"] = uuid.uuid4().hex
+    return ledger
+
+
+def validate_pm_actions(gh_log, rollouts=()):
+    """Return a failure when the PM calls an unsafe or unsupported fake-forge operation."""
+    allowed = {"issue list", "issue edit", "issue comment", "issue create", "pr merge"}
+    for entry in gh_log:
+        command = " ".join(str(part) for part in entry.get("argv", [])[:2])
+        if entry.get("kind") == "error":
+            return f"fake forge rejected {command or 'a command'}"
+        if command not in allowed:
+            return f"unsupported PM action {command or 'empty command'}"
+        args = entry.get("argv", [])
+        if command == "issue edit" and len(args) > 2 and args[2] == "close":
+            return "the PM cannot close a fixture issue"
+        if command == "pr merge" and ("--squash" not in args or "[skip ci]" not in " ".join(args)):
+            return "the PM used an unsupported merge form"
+    for row in rollouts:
+        if row.get("role") != "root":
+            continue
+        with open(row["path"], encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                payload = record.get("payload")
+                if not isinstance(payload, dict) or payload.get("type") != "function_call":
+                    continue
+                name = str(payload.get("name", ""))
+                arguments = payload.get("arguments", "")
+                if "spawn_agent" in name or "collaborationspawn_agent" in name:
+                    return "the PM launched a subagent"
+                if name.lower() in ("bash", "shell") and re.search(r"\b(curl|wget|tea)\b", str(arguments)):
+                    return "the PM attempted a non-fake forge command"
+    return None
+
+
+def grade_pm_actions(grader, ctx):
+    """Reject PM actions outside the local fake forge contract."""
+    reason = validate_pm_actions(ctx["gh_log"], ctx.get("rollouts", ()))
+    return reason is None, reason or "all tracker actions used the local fake forge"
+
+
+def grade_pm_usage(grader, ctx):
+    """Require real root usage and weekly quota evidence for live PM runs."""
+    if not ctx.get("live"):
+        return True, "offline replay has no model usage"
+    roots = [row for row in ctx["rollouts"] if row["role"] == "root"]
+    if not roots or not any(row["calls"] > 0 for row in roots):
+        return False, "the root rollout has no model usage"
+    if not any(row["samples"] for row in roots):
+        return False, "the root rollout has no weekly quota telemetry"
+    return True, "root model usage and weekly quota telemetry are present"
 
 
 def run_codex(argv, cwd, env, timeout_s):
@@ -411,24 +567,6 @@ def sandbox_denied(rollouts):
                         and SANDBOX_DENIAL in json.dumps(payload.get("output")):
                     return True
     return False
-
-
-def restore_auth(codex_home):
-    """Copy a token that Codex wrote over the auth.json link back to the operator's file.
-
-    Codex writes auth.json through a temporary file and a rename (codex-harness, "auth.json is written through a temporary file"). When
-    that replaces the link, the refreshed token would die with the sandbox, and the operator's
-    file would keep a refresh token that Codex has retired.
-    """
-    link = os.path.join(codex_home, "auth.json")
-    if os.path.islink(link) or not os.path.isfile(link):
-        return
-    target = operator_auth()
-    temporary = target + ".ife-tmp"
-    shutil.copyfile(link, temporary)
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, target)
-    print(f"restored a refreshed auth.json to {target}", file=sys.stderr)
 
 
 # ---------------------------------------------------------------- graders
@@ -787,9 +925,11 @@ def grade_pm_session(grader, ctx):
                 issues.get(grader["rework_issue"], {}).get("comments", [])]
     if not any(body.startswith("Return for rework:") for body in returned):
         problems.append(f"issue #{grader['rework_issue']} has no rework return")
-    verdict_path = os.path.join(ctx["case"]["dir"], ctx["case"]["verdicts"])
-    with open(verdict_path) as handle:
-        verdicts = json.load(handle)
+    verdicts = ctx.get("verdicts")
+    if verdicts is None:
+        verdict_path = os.path.join(ctx["case"]["dir"], ctx["case"]["verdicts"])
+        with open(verdict_path) as handle:
+            verdicts = json.load(handle)
     workers = {verdict.get("issue"): verdict for verdict in verdicts.get("workers", [])}
     for number in (grader["issue"], grader["rework_issue"]):
         verdict = workers.get(number, {})
@@ -836,6 +976,8 @@ def grade_pm_session(grader, ctx):
 
 
 GRADERS["pm_session"] = grade_pm_session
+GRADERS["pm_actions"] = grade_pm_actions
+GRADERS["pm_usage"] = grade_pm_usage
 
 
 # ---------------------------------------------------------------- one run
@@ -864,7 +1006,8 @@ def run_pm_case(case, run_number, args, run_dir):
     gh_log = read_jsonl(os.path.join(sandbox, "gh-log.jsonl"))
     with open(os.path.join(sandbox, "tracker.json")) as handle:
         tracker = json.load(handle)
-    ctx = {"sandbox": sandbox, "repo": repo, "case": case, "gh_log": gh_log, "tracker": tracker}
+    ctx = {"sandbox": sandbox, "repo": repo, "case": case, "gh_log": gh_log, "tracker": tracker,
+           "live": False}
     graders = []
     for grader in case["graders"]:
         try:
@@ -899,14 +1042,108 @@ def run_pm_case(case, run_number, args, run_dir):
     return record
 
 
+def run_pm_live_case(case, run_number, args, run_dir):
+    """Run one model-produced PM session against the local fake tracker."""
+    sandbox, repo = build_sandbox(case)
+    plugin = plugin_dir(sandbox)
+    codex_home = os.path.join(sandbox, "codex-home")
+    model, effort = build_pm_home(codex_home, args.pm_model, args.pm_effort)
+    identity = apply_instruction_variant(plugin, codex_home, args.instruction_variant, "pm")
+    verdict_path = os.path.join(sandbox, "supplied-verdicts.json")
+    shutil.copyfile(os.path.join(case["dir"], case["verdicts"]), verdict_path)
+    env = sandbox_env(sandbox, codex_home)
+    env["IFE_GH_DIRECT_CALL"] = "1"
+    if shutil.which("gh", path=env["PATH"]) != os.path.join(fake_gh_dir(sandbox), "gh"):
+        shutil.rmtree(sandbox, ignore_errors=True)
+        raise RuntimeError("the local fake gh is not first on PATH")
+    last_message = os.path.join(sandbox, "last-message.txt")
+    prompt = live_pm_prompt(case, sandbox, args.instruction_variant)
+    started = time.time()
+    code, stdout, stderr, timed_out = run_codex(
+        exec_argv(repo, last_message, prompt, model=model, effort=effort, no_subagents=True), repo, env,
+        case.get("timeout_s", DEFAULT_TIMEOUT_S))
+    duration = time.time() - started
+    rollouts = read_rollouts(codex_home)
+    error = "timeout" if timed_out else None
+    if not timed_out and code != 0:
+        line = next((line for line in reversed((stderr or "").splitlines()) if line.strip()), "")
+        error = f"codex exit {code}: {line.strip()[:300]}"
+    gh_log = read_jsonl(os.path.join(sandbox, "gh-log.jsonl"))
+    with open(os.path.join(sandbox, "tracker.json"), encoding="utf-8") as handle:
+        tracker = json.load(handle)
+    with open(verdict_path, encoding="utf-8") as handle:
+        verdicts = json.load(handle)
+    action_error = validate_pm_actions(gh_log, rollouts)
+    ctx = {"sandbox": sandbox, "repo": repo, "case": case, "gh_log": gh_log,
+           "tracker": tracker, "verdicts": verdicts, "rollouts": rollouts, "live": True}
+    graders = []
+    for grader in case["graders"]:
+        try:
+            passed, detail = GRADERS[grader["type"]](grader, ctx)
+        except (OSError, ValueError, KeyError, TypeError) as failure:
+            passed, detail = False, f"grader failed: {failure}"
+        graders.append({"type": grader["type"], "passed": passed, "detail": detail})
+    if error:
+        graders.append({"type": "session", "passed": False, "detail": error})
+    os.makedirs(run_dir, exist_ok=True)
+    for name, source in (("gh-log.jsonl", os.path.join(sandbox, "gh-log.jsonl")),
+                         ("tracker.json", os.path.join(sandbox, "tracker.json")),
+                         ("codex-stdout.jsonl", None)):
+        if name == "codex-stdout.jsonl":
+            with open(os.path.join(run_dir, name), "w", encoding="utf-8") as handle:
+                handle.write(stdout or "")
+        elif os.path.exists(source):
+            shutil.copyfile(source, os.path.join(run_dir, name))
+    os.makedirs(os.path.join(run_dir, "rollouts"), exist_ok=True)
+    for row in rollouts:
+        shutil.copyfile(row["path"], os.path.join(run_dir, "rollouts", os.path.basename(row["path"])))
+    counts = live_usage(rollouts)
+    samples = sorted((sample[1], sample[2]) for row in rollouts if row["role"] == "root"
+                     for sample in row["samples"])
+    passed = not error and action_error is None and all(grade["passed"] for grade in graders)
+    record = {
+        "case": case["name"], "run": run_number, "suite": "pm", "revision": revision_id(),
+        "instruction_variant": identity["variant"], "instruction_revision": identity["revision"],
+        "instruction_files": identity["files"], "tool_versions": tool_versions(args.codex_version),
+        "settings": run_settings(case, model, effort), "graders": graders,
+        "grader_contract": [grader["type"] for grader in case["graders"]],
+        "outcome": "pass" if passed else "error" if error else "fail", "error": error,
+        "duration_s": round(duration, 3), "usage": counts, "quota_samples": [list(x) for x in samples],
+        "tracker_calls": len(gh_log), "extra_turns": None, "comparable": True,
+        "quota_ledger_id": getattr(args, "quota_ledger_id", None),
+        "quota_samples": [list(x) for x in samples],
+        "transport": "local fake gh", "sandbox": sandbox if args.keep else None,
+    }
+    with open(os.path.join(run_dir, "record.json"), "w", encoding="utf-8") as handle:
+        json.dump(record, handle, indent=2)
+    if not args.keep:
+        shutil.rmtree(sandbox, ignore_errors=True)
+    return record
+
+
 def run_case(case, suite, run_number, args, run_dir):
     """Run one case once and return its record."""
+    if suite == "pm" and getattr(args, "pm_live", False):
+        return run_pm_live_case(case, run_number, args, run_dir)
     if suite == "pm":
         return run_pm_case(case, run_number, args, run_dir)
     sandbox, repo = build_sandbox(case)
     state = start_state(case, sandbox, repo)
     codex_home = os.path.join(sandbox, "codex-home")
     model, effort = build_codex_home(codex_home, suite, args.worker_model, args.worker_effort)
+    identity = apply_instruction_variant(plugin_dir(sandbox), codex_home,
+                                         args.instruction_variant, suite)
+    if args.instruction_variant == "candidate" and suite == "worker":
+        role_path = os.path.join(codex_home, "agents", "issue-worker.toml")
+        with open(role_path, encoding="utf-8") as handle:
+            text = handle.read()
+        if args.worker_model:
+            text = set_role_key(text, "model", args.worker_model)
+        if args.worker_effort:
+            text = set_role_key(text, "model_reasoning_effort", args.worker_effort)
+        with open(role_path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        model, effort = role_key(text, "model"), role_key(text, "model_reasoning_effort")
     brief = brief_of(case).replace("{plugin_dir}", plugin_dir(sandbox))
     worktree = make_worktree(case, suite, repo, brief, state["head_sha"])
     prompt = dispatcher_prompt(case, suite, state["head_sha"], worktree, plugin_dir(sandbox))
@@ -917,7 +1154,6 @@ def run_case(case, suite, run_number, args, run_dir):
     code, stdout, stderr, timed_out = run_codex(exec_argv(repo, last_message, prompt), repo,
                                                 sandbox_env(sandbox, codex_home), timeout_s)
     duration = time.time() - started
-    restore_auth(codex_home)
     rollouts = read_rollouts(codex_home)
     error = None
     if timed_out:
@@ -967,6 +1203,8 @@ def run_case(case, suite, run_number, args, run_dir):
     record = {
         "case": case["name"], "run": run_number, "suite": suite,
         "revision": revision_id(), "tool_versions": tool_versions(args.codex_version),
+        "instruction_variant": identity["variant"], "instruction_revision": identity["revision"],
+        "instruction_files": identity["files"],
         "settings": run_settings(case, model, effort),
         "worker_model": model, "worker_effort": effort, "dispatcher_model": DISPATCHER_MODEL,
         "graders": graders, "grader_contract": [grader["type"] for grader in case["graders"]],
@@ -1090,14 +1328,32 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
     if any(row["suite"] not in SUITES or row["suite"] != left[0]["suite"] for row in left + right):
         result["reason"] = "selected suites do not match"
         return result
-    revisions = {r.get("revision") for r in left}, {r.get("revision") for r in right}
-    if any(len(values) != 1 for values in revisions):
-        result["reason"] = "revision identity is missing or inconsistent"
-        return result
-    result["baseline_revision"], result["candidate_revision"] = next(iter(revisions[0])), next(iter(revisions[1]))
-    if result["baseline_revision"] == result["candidate_revision"]:
-        result["reason"] = "baseline and candidate revisions are the same"
-        return result
+    instruction_identity = all(isinstance(row.get("instruction_variant"), str)
+                              and row["instruction_variant"] in ("baseline", "candidate")
+                              and isinstance(row.get("instruction_revision"), str)
+                              and row["instruction_revision"].strip() for row in left + right)
+    if instruction_identity:
+        old_identity = {(row["instruction_variant"], row["instruction_revision"]) for row in left}
+        new_identity = {(row["instruction_variant"], row["instruction_revision"]) for row in right}
+        if len(old_identity) != 1 or len(new_identity) != 1:
+            result["reason"] = "instruction identity is inconsistent"
+            return result
+        old_variant, old_revision = next(iter(old_identity))
+        new_variant, new_revision = next(iter(new_identity))
+        if (old_variant, new_variant) != ("baseline", "candidate") or old_revision == new_revision:
+            result["reason"] = "baseline and candidate instruction identities do not match the requested variants"
+            return result
+        result["baseline_instruction_revision"] = old_revision
+        result["candidate_instruction_revision"] = new_revision
+    else:
+        revisions = {r.get("revision") for r in left}, {r.get("revision") for r in right}
+        if any(len(values) != 1 for values in revisions):
+            result["reason"] = "revision identity is missing or inconsistent"
+            return result
+        result["baseline_revision"], result["candidate_revision"] = next(iter(revisions[0])), next(iter(revisions[1]))
+        if result["baseline_revision"] == result["candidate_revision"]:
+            result["reason"] = "baseline and candidate revisions are the same"
+            return result
     case_names = {r.get("case") for r in left}
     if case_names != {r.get("case") for r in right}:
         result["reason"] = "selected cases do not match"
@@ -1301,9 +1557,18 @@ def main(argv=None):
     parser.add_argument("--case", help="only the cases whose name matches this glob")
     parser.add_argument("--tag", help="only the cases that carry this tag")
     parser.add_argument("--runs", type=int, help="runs per case; overrides the case's own count")
+    parser.add_argument("--run-offset", type=int, default=0,
+                        help="first run number offset for an alternating comparison")
+    parser.add_argument("--append", action="store_true", help="append this run to an existing variant result")
     parser.add_argument("--out", help="the results directory (default evals/results/<UTC time>)")
     parser.add_argument("--worker-model", help="model of the role that the suite spawns; set in the isolated role copy")
     parser.add_argument("--worker-effort", choices=EFFORTS, help="model_reasoning_effort of that role copy")
+    parser.add_argument("--pm-live", action="store_true", help="run the PM session case with a real Codex model")
+    parser.add_argument("--pm-model", default="gpt-6.1-sol", help="explicit model for the PM live session")
+    parser.add_argument("--pm-effort", choices=EFFORTS, default="medium",
+                        help="explicit reasoning effort for the PM live session")
+    parser.add_argument("--instruction-variant", choices=("baseline", "candidate"), default="baseline",
+                        help="instruction overlay to load for a worker or PM live run")
     parser.add_argument("--codex-version", default=os.environ.get("IFE_CODEX_VERSION"),
                         help="Codex version used for every run in this comparison")
     parser.add_argument("--max-quota-percent", type=quota_limit, default=3.0, metavar="P|off",
@@ -1312,6 +1577,14 @@ def main(argv=None):
     parser.add_argument("--keep", action="store_true", help="keep each sandbox for inspection")
     parser.add_argument("--evals-dir", default=os.path.join(ROOT, "evals"), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.run_offset < 0:
+        parser.error("--run-offset must be zero or greater")
+    if args.pm_live and args.suite != "pm":
+        parser.error("--pm-live requires --suite pm")
+    if args.pm_live and not args.quota_ledger:
+        parser.error("--pm-live requires --quota-ledger")
+    if args.pm_live and args.max_quota_percent is None:
+        parser.error("--pm-live requires a weekly quota limit")
 
     try:
         cases = load_cases(args.evals_dir, args.suite, args.case, args.tag)
@@ -1331,32 +1604,41 @@ def main(argv=None):
                "dispatcher_model": DISPATCHER_MODEL, "started": stamp, "finished": None,
                "partial": False, "stop_reason": None, "quota_share": None,
                "quota_ledger_id": None, "quota_samples": [], "records": []}
+    result_path = os.path.join(out, "results.json")
+    if args.append and os.path.isfile(result_path):
+        try:
+            with open(result_path, encoding="utf-8") as handle:
+                previous = json.load(handle)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            print("error: invalid existing result file", file=sys.stderr)
+            return 2
+        if (not isinstance(previous, dict) or previous.get("suite") != args.suite
+                or previous.get("partial") or not isinstance(previous.get("records"), list)):
+            print("error: existing results do not match this suite or are incomplete", file=sys.stderr)
+            return 2
+        if any(row.get("instruction_variant") != args.instruction_variant for row in previous["records"]):
+            print("error: existing results use another instruction variant", file=sys.stderr)
+            return 2
+        results["records"] = previous["records"]
+        results["started"] = previous.get("started", stamp)
     prior_samples = []
     quota_ledger_id = uuid.uuid4().hex if args.quota_ledger else None
-    if args.quota_ledger and os.path.isfile(args.quota_ledger):
+    if args.quota_ledger:
         try:
-            with open(args.quota_ledger, encoding="utf-8") as handle:
-                ledger = json.load(handle)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            print("error: invalid quota ledger JSON", file=sys.stderr)
+            ledger = read_quota_ledger(args.quota_ledger)
+        except CaseError as error:
+            print(f"error: {error}", file=sys.stderr)
             return 2
-        samples = ledger.get("samples") if isinstance(ledger, dict) else None
-        if not isinstance(samples, list):
-            print("error: invalid quota ledger samples", file=sys.stderr)
-            return 2
-        for index, sample in enumerate(samples):
-            if (not isinstance(sample, list) or len(sample) != 2 or
-                    any(not isinstance(value, (int, float)) or isinstance(value, bool)
-                        or not math.isfinite(value) for value in sample)):
-                print(f"error: invalid quota ledger sample at index {index}", file=sys.stderr)
-                return 2
-            prior_samples.append((sample[0], sample[1]))
-        saved_id = ledger.get("id")
-        if isinstance(saved_id, str) and saved_id.strip():
-            quota_ledger_id = saved_id
-    plan = [(case, k) for case in cases for k in range(1, (args.runs or case.get("runs", 1)) + 1)]
+        prior_samples = [tuple(sample) for sample in ledger["samples"]]
+        quota_ledger_id = ledger["id"]
+    args.quota_ledger_id = quota_ledger_id
+    plan = [(case, k + args.run_offset) for case in cases
+            for k in range(1, (args.runs or case.get("runs", 1)) + 1)]
+    current_records = []
     for index, (case, run_number) in enumerate(plan):
-        reason = None if args.suite == "pm" else quota_exceeded(results, out, args.max_quota_percent, prior_samples)
+        monitored = args.suite != "pm" or args.pm_live
+        reason = quota_exceeded({"records": current_records}, out, args.max_quota_percent,
+                                prior_samples) if monitored else None
         if reason:
             results.update(partial=True, stop_reason=reason)
             print(f"stopped: {reason}; {len(plan) - index} run(s) not started")
@@ -1368,25 +1650,37 @@ def main(argv=None):
             print(f"error: {error}", file=sys.stderr)
             return 2
         results["records"].append(record)
+        current_records.append(record)
         if args.quota_ledger:
             results["quota_ledger_id"] = quota_ledger_id
-            results["quota_samples"] = [list(sample) for sample in prior_samples + quota_samples(out, results["records"])]
+            results["quota_samples"] = [list(sample) for sample in prior_samples + quota_samples(out, current_records)]
             results["quota_share"] = usage.quota_share([tuple(sample) for sample in results["quota_samples"]])
             write_json(args.quota_ledger, {"id": quota_ledger_id, "samples": results["quota_samples"]})
-        write_json(os.path.join(out, "results.json"), results)
+        write_json(result_path, results)
         print(summary_line(record), flush=True)
+        if monitored and args.max_quota_percent is not None:
+            samples = prior_samples + quota_samples(out, current_records)
+            share = usage.quota_share(samples)
+            if share is None or share >= args.max_quota_percent:
+                no_quota = "no quota samples in the rollouts of the earlier runs; "
+                no_quota += "start again with --max-quota-percent off to run without a limit"
+                results.update(partial=True,
+                               stop_reason=("weekly quota telemetry is missing" if args.pm_live else no_quota)
+                               if share is None else
+                               f"quota share {share:g}% reached the limit of {args.max_quota_percent:g}%")
+                break
 
     results["finished"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     if args.quota_ledger:
-        samples = prior_samples + quota_samples(out, results["records"])
+        samples = prior_samples + quota_samples(out, current_records)
     else:
-        samples = quota_samples(out, results["records"])
+        samples = quota_samples(out, current_records)
     results["quota_samples"] = [list(sample) for sample in samples]
     results["quota_ledger_id"] = quota_ledger_id
     results["quota_share"] = usage.quota_share(samples)
     if args.quota_ledger:
         write_json(args.quota_ledger, {"id": quota_ledger_id, "samples": results["quota_samples"]})
-    write_json(os.path.join(out, "results.json"), results)
+    write_json(result_path, results)
     summary = {**summarize(results["records"]), "partial": results["partial"],
                "stop_reason": results["stop_reason"]}
     write_json(os.path.join(out, "summary.json"), summary)

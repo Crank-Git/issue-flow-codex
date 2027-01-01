@@ -90,8 +90,8 @@ The `:workspace` profile lets an agent read the whole disk. The hidden tests and
 patches stay out of every path named in the brief. The isolated home links `auth.json` from
 `~/.codex/`. It holds `config.toml` with the `issue_flow` permission profile and a copy of
 `roles/*.toml` in `agents/`. If Codex replaces the link with a refreshed token, the runner
-copies that token back to `~/.codex/auth.json` and prints one line. Evidence: [Codex harness
-fact 29](docs/specs/pages/codex-harness.md).
+discards the isolated copy. The runner never writes that token to the operator's auth file.
+Evidence: [Codex harness fact 29](docs/specs/pages/codex-harness.md).
 
 - The dispatcher runs `codex exec -m gpt-6-luna` with `approval_policy="never"` and stdin
   closed. It spawns one `issue_worker` (worker suite) or `criteria_checker` (checker suite)
@@ -163,3 +163,45 @@ across the full ledger span. The comparison uses the candidate file's cumulative
 it includes the gap between revision runs. A partial run, missing quota sample or quota stop
 defers the decision. The comparison keeps the baseline when candidate graders fail, median
 input falls by less than 10 percent, or median uncached input plus output increases.
+
+## Live instruction comparison
+
+`--pm-live` runs the PM case with Codex. The PM manual uses the selected instruction variant.
+The PM uses the local fake GitHub CLI, and Codex cannot launch subagents for this run.
+The PM prompt does not include the fixture action list or grader expectations.
+The grader checks tracker state, supplied worker and checker evidence, fake-forge actions,
+model usage, and weekly quota telemetry.
+
+Use `--instruction-variant baseline` or `candidate` for a live PM or worker run.
+The record stores the variant, its content digest, and the files it loaded.
+The variant field stays separate from the fixed case and settings evidence.
+The baseline and candidate must use the same model, effort, RTK state, permission profile,
+fixture, fake forge, tool versions, and quota ledger.
+
+Use `--run-offset N --runs 1 --append` to keep each run in the same result file.
+Run baseline and candidate at the same offset before you start the next pair.
+The shared quota ledger includes every rollout sample across both variants.
+Seed its JSON `samples` with the measured weekly telemetry for planning or harness work.
+The runner stops before another run when telemetry is missing or the quota limit is reached.
+The runner marks the result incomplete when the limit is reached or telemetry is missing.
+
+This pilot uses three pairs for the PM session and three pairs for each worker case.
+The worker cases cover small negative quantity, large midnight reporting, and outside findings.
+
+```bash
+python3 scripts/run_evals.py --suite pm --case pm-session-batch --pm-live --instruction-variant baseline --pm-model gpt-6.1-sol --pm-effort medium --max-quota-percent 15 --quota-ledger evals/results/issue212/quota.json --out evals/results/issue212/pm-baseline --runs 1 --run-offset 1 --codex-version 0.180.0
+python3 scripts/run_evals.py --suite pm --case pm-session-batch --pm-live --instruction-variant candidate --pm-model gpt-6.1-sol --pm-effort medium --max-quota-percent 15 --quota-ledger evals/results/issue212/quota.json --out evals/results/issue212/pm-candidate --runs 1 --run-offset 1 --codex-version 0.180.0
+```
+
+Repeat the pair at offsets `2` and `3`. Add `--append` to both commands after offset `1`.
+Use the same quota file for every PM and worker command in the pilot.
+
+For worker pairs, use one output directory per variant for all three cases.
+Pass `--suite worker`, the case name, `--instruction-variant`, `--worker-model gpt-6-luna`,
+`--worker-effort medium`, and the same quota and version options.
+Compare the completed baseline and candidate result files with `scripts/compare_evals.py`.
+The comparison refuses incomplete records, mismatched settings, failed graders, or missing quota evidence.
+
+The PM uses `codex exec --model gpt-6.1-sol --effort medium --no-subagents`.
+Codex CLI 0.180.0 `codex exec --help` documents these options.
+The runner does not run this pilot by default.

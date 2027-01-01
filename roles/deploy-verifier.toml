@@ -48,6 +48,8 @@ browser tool is available or the brief says `browser: none`. Say so in `detail`.
 - Read-only. Never log in with real credentials, submit forms that mutate data, or take
   any destructive action. Navigate and inspect only.
 - Don't claim `verified` if you couldn't actually load the page — use `unreachable`.
+- If a permission refusal blocks a check, report the exact command or tool call in `detail`.
+- Do not report a permission refusal as a deployment failure.
 
 ## Return contract (your final message — return ONLY this object)
 

@@ -777,6 +777,12 @@ upstream_sha256 = ""
 notes = "port-only: conformance suite (#10)"
 
 [[file]]
+path = "tests/test_criteria_refusals.py"
+mode = "new"
+upstream_sha256 = ""
+notes = "Port-only tests for documented behavior, test edits, and permission refusals (#181)."
+
+[[file]]
 path = "tests/test_deploy_wait.py"
 mode = "new"
 upstream_sha256 = ""

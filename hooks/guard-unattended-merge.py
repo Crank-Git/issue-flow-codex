@@ -113,6 +113,8 @@ def lookup_base(forge, number, cwd, target=()):
 def reason(command, cwd):
     """Return a denial reason for a recognized unsafe merge command."""
     for words, _ in shell.simple_commands(command):
+        while words[:1] in (["-p"], ["builtin"]):
+            words = shell.program_words(words[1:])
         forge = os.path.basename(words[0]) if words else ""
         if forge not in ("gh", "tea"):
             continue

@@ -84,7 +84,8 @@ class MergeGuardTest(unittest.TestCase):
         self.assertIsNone(self.decision("rtk gh pr merge 52 --squash"))
 
     def test_checks_a_merge_called_through_environment_wrappers(self):
-        for command in ("env gh pr merge 52", "command gh pr merge 52", "bash -c 'gh pr merge 52'"):
+        for command in ("env gh pr merge 52", "command gh pr merge 52", "bash -c 'gh pr merge 52'",
+                        "time -p gh pr merge 52", "builtin gh pr merge 52"):
             with self.subTest(command=command):
                 self.assertIn("integration branch", self.decision(command, base="dev"))
         for command in ("GH_REPO=owner/repo gh pr merge 52",

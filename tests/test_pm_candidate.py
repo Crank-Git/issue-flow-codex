@@ -49,7 +49,7 @@ class PmCandidateTest(unittest.TestCase):
         expected = baseline.split("## Stage D — Monitor deployment (post-merge)\n", 1)[1].split("## Stage E", 1)[0]
         expected = expected.replace("(references/deploy.md)", "(../../../skills/issue-flow/references/deploy.md)")
         expected = expected.replace("(references/labels.md)", "(../../../skills/issue-flow/references/labels.md)")
-        expected = expected.replace("C2 step 5's", "the post-merge head check's")
+        expected = expected.replace("C2 step 5's head check", "the post-merge head check")
         self.assertTrue(expected.strip() in procedure, "The deployment procedure loses an existing gate.")
 
     def test_status_and_convergence_keep_the_existing_complete_contract(self):

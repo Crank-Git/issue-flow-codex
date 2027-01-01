@@ -2325,3 +2325,45 @@ path = "tests/test_pm_candidate.py"
 mode = "new"
 upstream_sha256 = ""
 notes = "Checks for PM candidate size, links and recovery behavior."
+
+[[file]]
+path = "evals/candidates/190-worker/issue-worker.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Offline worker instruction candidate; retains the current role contract and uses short reference links."
+
+[[file]]
+path = "evals/candidates/190-worker/forge-worker.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Short routine forge lookup for the worker candidate."
+
+[[file]]
+path = "evals/candidates/190-worker/ste-card.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Short STE reference for routine worker prose."
+
+[[file]]
+path = "evals/candidates/190-worker/brief.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Shared field template for normal and escalation worker briefs."
+
+[[file]]
+path = "evals/candidates/190-worker/roles/issue-worker.toml"
+mode = "new"
+upstream_sha256 = ""
+notes = "Generated normal worker role candidate."
+
+[[file]]
+path = "evals/candidates/190-worker/roles/issue-worker-escalated.toml"
+mode = "new"
+upstream_sha256 = ""
+notes = "Generated escalation worker role candidate from the same instructions."
+
+[[file]]
+path = "tests/test_worker_candidate.py"
+mode = "new"
+upstream_sha256 = ""
+notes = "Checks worker candidate size limits, links, brief fields and role parity."

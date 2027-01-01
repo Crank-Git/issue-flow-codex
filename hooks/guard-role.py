@@ -31,6 +31,7 @@ call. `ISSUE_FLOW_ROLE_GUARD=off` disables it.
 """
 
 import json
+import importlib.util
 import os
 import posixpath
 import re
@@ -40,12 +41,11 @@ from pathlib import Path
 
 POLICY = Path(__file__).with_name("role-policy.json")
 PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.MULTILINE)
-
-
-def has_prefix(command, prefix):
-    """Return True when `command` starts with `prefix` as whole words, so `tea` skips `teapot`."""
-    command = command.lstrip()
-    return command.startswith(prefix) and not command[len(prefix):len(prefix) + 1].isalnum()
+TRACKER_GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "guard-tracker-read.py")
+spec = importlib.util.spec_from_file_location("guard_tracker_read", TRACKER_GUARD)
+shell = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(shell)
 
 
 def patch_paths(patch_text, cwd):
@@ -96,9 +96,11 @@ def violation(payload, rule):
             return f"the tool {tool} matches the denied pattern {pattern}"
     if tool == "Bash":
         command = arguments.get("command", "")
-        for prefix in rule.get("bash_prefixes", []):
-            if has_prefix(command, prefix):
-                return f"a Bash command may not start with `{prefix}`"
+        for words, _ in shell.simple_commands(command):
+            call = " ".join(words)
+            for prefix in rule.get("bash_prefixes", []):
+                if call == prefix or call.startswith(prefix + " "):
+                    return f"a Bash command may not start with `{prefix}`"
     if tool == "apply_patch":
         cwd = payload.get("cwd", "")
         command = arguments.get("command", "")

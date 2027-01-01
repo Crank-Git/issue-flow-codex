@@ -286,30 +286,36 @@ class TrustedTextTest(unittest.TestCase):
 
     def test_guard_denies_direct_body_reads_through_rtk_in_a_worktree(self):
         guard = load(GUARD_PATH, "guard_tracker_read")
-        payload = {"tool_name": "Bash", "cwd": str(ROOT),
-                   "tool_input": {"command": "rtk gh issue view 9 --json number,body"}}
-
-        denied = guard.find_read(payload["tool_input"]["command"])
-
-        self.assertIsNotNone(denied)
+        for prefix in ("", "rtk "):
+            with self.subTest(prefix=prefix):
+                denied = guard.find_read(prefix + "gh issue view 9 --json number,body")
+                self.assertIsNotNone(denied)
 
     def test_guard_denies_direct_body_reads_from_a_codex_pretooluse_payload(self):
         guard = load(GUARD_PATH, "guard_tracker_read_payload")
-        payload = json.loads((ROOT / "tests" / "fixtures" / "hooks" / "pre_tool_use_bash.json").read_text())
-        payload["cwd"] = str(ROOT)
-        payload["tool_input"]["command"] = "gh issue view 9 --json number,body"
-        source, output = io.StringIO(json.dumps(payload)), io.StringIO()
-        with contextlib.redirect_stdout(output), patch.object(guard.sys, "stdin", source):
-            guard.main()
+        fixture = (ROOT / "tests" / "fixtures" / "hooks" / "pre_tool_use_bash.json").read_text()
+        for prefix in ("", "rtk "):
+            with self.subTest(prefix=prefix):
+                payload = json.loads(fixture)
+                payload["cwd"] = str(ROOT)
+                payload["tool_input"]["command"] = prefix + "gh issue view 9 --json number,body"
+                source, output = io.StringIO(json.dumps(payload)), io.StringIO()
+                with contextlib.redirect_stdout(output), patch.object(guard.sys, "stdin", source):
+                    guard.main()
 
-        decision = json.loads(output.getvalue())["hookSpecificOutput"]
-        self.assertEqual(decision["permissionDecision"], "deny")
+                result = json.loads(output.getvalue())["hookSpecificOutput"]
+                self.assertEqual(result["hookEventName"], "PreToolUse")
+                self.assertEqual(result["permissionDecision"], "deny")
 
     def test_guard_allows_metadata_reads_needed_by_the_wait_sweep(self):
         guard = load(GUARD_PATH, "guard_tracker_read")
 
-        self.assertIsNone(guard.find_read("rtk gh issue list --json number,state,labels"))
-        self.assertIsNone(guard.find_read("rtk gh pr list --json number,state,baseRefName"))
+        for prefix in ("", "rtk "):
+            with self.subTest(prefix=prefix):
+                self.assertIsNone(guard.find_read(
+                    prefix + "gh issue list --json number,state,labels"))
+                self.assertIsNone(guard.find_read(
+                    prefix + "gh pr list --json number,state,baseRefName"))
 
     def test_registers_the_tracker_read_guard_for_bash_calls(self):
         hooks = json.loads(HOOKS_PATH.read_text(encoding="utf-8"))

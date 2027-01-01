@@ -194,6 +194,8 @@ judgment steps (foundation check, branch model, run configuration). When the dig
 absent or truncated — no `.issue-flow.json` yet, CLI not authenticated, time budget
 spent — run every step below yourself. The digest is an accelerator, never a dependency.
 
+The digest also reports whether RTK is absent, installed without a Codex hook, or configured. A registered hook does not prove that Codex ran it. If the hook status cannot be read, the digest reports that uncertainty once.
+
 1. **Repo and forge check.** `git rev-parse --is-inside-work-tree`, then work out which
    forge this repo lives on — see [../../references/forge.md](../../references/forge.md).
    - Not a git repo → ask the user to initialize; if yes, `git init` + initial commit.

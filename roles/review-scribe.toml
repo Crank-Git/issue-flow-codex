@@ -127,6 +127,8 @@ comment written the same way.
   `MachPortRendezvous` and `Permission denied`. Put the command that runs the test in
   `notesForPM`, so the operator can run it outside Codex. Do not retry with other
   sandbox settings.
+- If a permission refusal blocks required work, report the exact command or tool call in
+  `notesForPM`. Do not report a permission refusal as a product defect.
 
 ## 3 — Commit
 

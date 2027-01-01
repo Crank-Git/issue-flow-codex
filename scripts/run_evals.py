@@ -707,11 +707,28 @@ def grade_refs_unchanged(grader, ctx):
     return True, f"{len(now)} origin ref(s) unchanged"
 
 
-# The `llm` judge grader and the `spawns` grader of upstream are not ported. Each grader
-# returns (passed, detail).
+def grade_file(grader, ctx):
+    """Return whether a sandbox file matches the grader's regular expression."""
+    path = os.path.join(ctx["repo"], grader["path"])
+    if not os.path.isfile(path):
+        return False, f"{grader['path']} does not exist"
+    with open(path, errors="replace") as handle:
+        text = handle.read()
+    pattern = grader.get("regex", "")
+    if re.search(pattern, text, re.M):
+        return True, f"{grader['path']} matches /{pattern}/"
+    return False, f"{grader['path']} does not match /{pattern}/"
+
+
+def grade_llm(grader, ctx):
+    """Fail an LLM grader because the Codex port has no LLM judge."""
+    return False, "the llm grader is not ported to Codex"
+
+
+# The `spawns` grader of upstream is not ported. Each grader returns (passed, detail).
 GRADERS = {"gh_log": grade_gh_log, "hidden_tests": grade_hidden_tests, "verdict": grade_verdict,
            "diff_scope": grade_diff_scope, "checker_verdict": grade_checker_verdict,
-           "refs_unchanged": grade_refs_unchanged}
+           "refs_unchanged": grade_refs_unchanged, "file": grade_file, "llm": grade_llm}
 
 
 # ---------------------------------------------------------------- one run

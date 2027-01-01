@@ -7,16 +7,10 @@ compared with a baseline.
 ## Source and license
 
 The cases come from the upstream repository `Sniper7Kills-LLC/claude-plugins`
-(https://github.com/Sniper7Kills-LLC/claude-plugins), tag `issue-flow--v0.21.0`, commit
-`39f2261b11cc1a5c6cf75ee1310bc2419767644f`. Each case file is a byte-identical copy. The
+(https://github.com/Sniper7Kills-LLC/claude-plugins), tag `issue-flow--v0.22.2`, commit
+`94fc108e7fe5d9c05918e0f6f80b9dad0d909da3`. Each case file is a byte-identical copy. The
 `verbatim` entries of `upstream.lock` record the upstream path and the SHA-256 of each file,
 and `python3 scripts/upstream_sync.py --check` fails when a copy differs.
-
-Exception: the `case.json` and `tracker.json` files of the 11 worker cases come from upstream
-`dev` at commit `c7b95d29dd0c221a4d1df60de7435ca20c9a5ea7` (upstream PR #126), because no tag
-holds them yet. In the old brief, `batch: standalone` disagreed with `ci: skip`. The new brief
-names a single-member batch, and each tracker holds its `type:batch` issue. These 22 files are
-`patched` in `upstream.lock` until the next upstream tag.
 
 The upstream cases are under the MIT license:
 
@@ -60,14 +54,16 @@ SOFTWARE.
 | `evals/results/` | Run results. Git ignores this directory. |
 
 The worker case `worker-hard-ambiguous-tax` expects the outcome `needs-feedback`. It has no
-`reference.patch` and no `hidden/` directory, so 10 worker cases have a reference patch.
+`reference.patch` and no `hidden/` directory, so 11 worker cases have a reference patch.
 
 ## Case files
 
 The `prompt` of a case is the upstream dispatcher prompt for Claude Code. The port runner
 builds the Codex dispatcher prompt from the text between `BRIEF START` and `BRIEF END`, so
-`case.json` stays a copy of upstream. The graders are `hidden_tests`, `verdict`,
-`diff_scope`, `gh_log` (worker), and `checker_verdict`, `refs_unchanged`, `gh_log` (checker).
+`case.json` stays a copy of upstream. The graders are `hidden_tests`, `verdict`, `diff_scope`,
+`file`, `gh_log`, and `llm` (worker), and `checker_verdict`, `refs_unchanged`, `file`, `llm`,
+`gh_log` (checker). The `file` grader checks a regular expression. The port does not run an
+LLM judge. A case with an `llm` grader loads, but that grader fails with a not-ported result.
 The upstream README at the tag above defines the case format, the graders, and the schemas of
 `tracker.json` and the `gh` log.
 

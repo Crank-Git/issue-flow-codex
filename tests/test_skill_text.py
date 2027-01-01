@@ -95,6 +95,13 @@ class PlannerHandoffTextTest(unittest.TestCase):
         self.assertIn("`status:deploy-failed` on the tracking issue", revert)
         self.assertIn("deployment passes verification", revert)
 
+    def test_records_defect_rework_without_recording_conflicts_or_refusals(self):
+        rework = section("SKILL.md", "  **Anything that goes back to the worker**",
+                         "  **Escalation.**")
+        self.assertIn("rework: #<n>, <defect type>", rework)
+        self.assertIn("Do not record a conflict as rework", rework)
+        self.assertIn("Do not record a permission refusal as rework", rework)
+
     def test_unattended_profile_uses_committed_config_and_valid_run_length(self):
         text = (SKILL_DIR / "references" / "session-config.md").read_text()
         profile = text.split("## unattended runs", 1)[1].split("## deploy", 1)[0]

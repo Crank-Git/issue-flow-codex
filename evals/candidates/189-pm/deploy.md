@@ -5,7 +5,7 @@ merge**. Codex has no background shell that wakes the PM, so the watcher runs
 `scripts/deploy_wait.py` and the PM reads its verdict with `wait_agent`. When you merge a
 PR into the deploy branch: label the tracking issue `status:deploying`, record **the SHA
 that is head of the deploy branch after the merge** — normally the merge commit, but the
-recovery commit instead whenever the post-merge head check's head check made you push one on top (the
+recovery commit instead whenever the post-merge head check made you push one on top (the
 deployment carries the head SHA it built, not the merge commit you meant). Then call
 `list_agents`. When a thread slot is free, call `spawn_agent` with
 `task_name: "deploy_<sha7>"` (`<sha7>` is the first 7 characters of that SHA),

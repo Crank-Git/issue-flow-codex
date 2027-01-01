@@ -1,6 +1,7 @@
 """Checks for the offline PM instruction candidate."""
 
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -13,9 +14,49 @@ class PmCandidateTest(unittest.TestCase):
     def routine(self):
         return (CANDIDATE / "SKILL.md").read_text()
 
+    def assert_pm_limit(self, routine):
+        pages = {routine}
+        for link in re.findall(r'<!-- always-read --> \[[^]]+\]\(([^)]+)\)', routine.read_text()):
+            pages.add((routine.parent / link).resolve())
+        self.assertGreater(len(pages), 1)
+        self.assertLessEqual(sum(len(page.read_bytes()) for page in pages), 95_000)
+
     def test_routine_instructions_fit_the_pm_limit(self):
-        routine = CANDIDATE / "SKILL.md"
-        self.assertLessEqual(len(routine.read_bytes()), 95_000)
+        self.assert_pm_limit(CANDIDATE / "SKILL.md")
+
+    def test_oversized_always_read_reference_exceeds_the_pm_limit(self):
+        links = re.findall(r'<!-- always-read --> \[[^]]+\]\(([^)]+)\)', self.routine())
+        self.assertTrue(links)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            routine = self.routine()
+            for index, link in enumerate(links):
+                page = root / f"reference_{index}.md"
+                page.write_bytes((CANDIDATE / link).read_bytes())
+                routine = routine.replace(f"]({link})", f"]({page.name})")
+            (root / "SKILL.md").write_text(routine)
+            self.assert_pm_limit(root / "SKILL.md")
+            page.write_bytes(b"x" * 95_001)
+            with self.assertRaises(AssertionError):
+                self.assert_pm_limit(root / "SKILL.md")
+
+    def test_deployment_condition_preserves_the_complete_existing_procedure(self):
+        routine = self.routine()
+        match = re.search(r'If Phase 0 found a deploy target[^\n]*\[deployment procedure\]\(([^)]+)\)', routine)
+        self.assertIsNotNone(match)
+        procedure = (CANDIDATE / match.group(1)).read_text()
+        baseline = (ROOT / "skills/issue-flow/SKILL.md").read_text()
+        expected = baseline.split("## Stage D — Monitor deployment (post-merge)\n", 1)[1].split("## Stage E", 1)[0]
+        expected = expected.replace("(references/deploy.md)", "(../../../skills/issue-flow/references/deploy.md)")
+        expected = expected.replace("(references/labels.md)", "(../../../skills/issue-flow/references/labels.md)")
+        expected = expected.replace("C2 step 5's", "the post-merge head check's")
+        self.assertTrue(expected.strip() in procedure, "The deployment procedure loses an existing gate.")
+
+    def test_status_and_convergence_keep_the_existing_complete_contract(self):
+        baseline = (ROOT / "skills/issue-flow/SKILL.md").read_text()
+        for start, end in (("### Status reporting", "### Compatibility"), ("### Convergence check", "### Stop")):
+            section = baseline[baseline.index(start):baseline.index(end, baseline.index(start))]
+            self.assertTrue(section.strip() in self.routine(), f"The candidate loses {start}.")
 
     def test_candidate_links_resolve(self):
         for page in CANDIDATE.glob("*.md"):

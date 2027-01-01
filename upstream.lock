@@ -2295,3 +2295,33 @@ path = "evals/pm/pm-session-batch/verdicts.json"
 mode = "new"
 upstream_sha256 = ""
 notes = "Supplied worker and independent checker verdicts for the offline PM session."
+
+[[file]]
+path = "evals/candidates/189-pm/SKILL.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Offline PM instruction candidate."
+
+[[file]]
+path = "evals/candidates/189-pm/revert.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Conditional revert procedure for the PM candidate."
+
+[[file]]
+path = "evals/candidates/189-pm/deploy.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Conditional deployment procedure for the PM candidate."
+
+[[file]]
+path = "evals/candidates/189-pm/unattended.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Conditional unattended procedure for the PM candidate."
+
+[[file]]
+path = "tests/test_pm_candidate.py"
+mode = "new"
+upstream_sha256 = ""
+notes = "Checks for PM candidate size, links and recovery behavior."

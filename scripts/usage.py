@@ -146,7 +146,8 @@ def read_rollout(path):
     """Return the summary of one rollout file.
 
     Keys: path, id, session_id, cwd, role, agent_path, model, calls, input, cached_input,
-    output, reasoning, samples [(time, used_percent, resets_at)], last_time, skipped.
+    output, reasoning, samples [(time, used_percent, resets_at)], last_time, skipped,
+    compactions, worker_checkpoints.
     """
     records, skipped = read_jsonl(path)
     row = {"path": str(path), "id": None, "session_id": None, "cwd": None, "role": "root",
@@ -243,7 +244,8 @@ def build_report(rollouts, since=None):
      by_role: [{role, threads, calls, input, cached_input, output, reasoning}],
      totals: {threads, calls, input, cached_input, output, reasoning, skipped_lines},
      quota: {share}}
-    `since` limits the quota samples. The thread totals stay cumulative.
+    `since` limits the quota samples. The thread totals stay cumulative. The total
+    `compactions` and `worker_checkpoints` values are null when their evidence is absent.
     """
     ordered = sorted(rollouts, key=lambda r: (r["role"] != "root", str(r["agent_path"]), str(r["id"])))
     threads = [{"role": r["role"], "agent_path": r["agent_path"], "id": r["id"], "model": r["model"],

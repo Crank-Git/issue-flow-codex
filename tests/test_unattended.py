@@ -83,15 +83,41 @@ class MergeGuardTest(unittest.TestCase):
     def test_checks_a_merge_called_through_rtk(self):
         self.assertIsNone(self.decision("rtk gh pr merge 52 --squash"))
 
+    def test_checks_a_merge_called_through_environment_wrappers(self):
+        for command in ("env gh pr merge 52", "command gh pr merge 52", "bash -c 'gh pr merge 52'"):
+            with self.subTest(command=command):
+                self.assertIn("integration branch", self.decision(command, base="dev"))
+        for command in ("GH_REPO=owner/repo gh pr merge 52",
+                        "env GH_REPO=owner/repo gh pr merge 52"):
+            with self.subTest(command=command):
+                self.assertIn("repository", self.decision(command))
+
+    def test_checks_a_merge_after_global_repository_flags(self):
+        reason = self.decision("gh --repo owner/repo pr merge 52", base="dev")
+        self.assertIn("integration branch", reason)
+
+    def test_denies_a_graphql_merge_write(self):
+        command = "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'"
+        self.assertIn("merge", self.decision(command))
+
     def test_allows_a_numbered_gitea_merge(self):
         self.assertIsNone(self.decision("tea pr merge 52 --style squash"))
+
+    def test_checks_each_numbered_gitea_merge_form(self):
+        for command in ("tea pulls merge 52", "tea pull merge 52", "tea pulls m 52", "tea m 52"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decision(command))
 
     def test_denies_an_api_merge_on_either_forge(self):
         for command in ("gh api repos/a/b/pulls/52/merge -X PUT",
                         "gh --repo a/b api repos/a/b/pulls/52/merge -X PUT",
-                        "tea api -X POST /repos/a/b/pulls/52/merge"):
+                        "tea api -f state=closed /repos/a/b/pulls/52/merge",
+                        "tea api graphql -f query='mutation { mergePullRequest(input: {}) { id } }'"):
             with self.subTest(command=command):
                 self.assertIn("merge", self.decision(command))
+
+    def test_allows_a_read_of_a_merge_endpoint(self):
+        self.assertIsNone(self.decision("gh api repos/a/b/pulls/52/merge"))
 
     def test_denies_a_merge_command_with_extra_positionals(self):
         self.assertIn("numbered", self.decision("gh pr merge 52 53"))
@@ -107,6 +133,12 @@ class MergeGuardTest(unittest.TestCase):
         self.assertTrue(confirmed)
         self.assertEqual(base, "epic/178-upstream-022")
         self.assertEqual(run.call_args.args[0][:4], ["gh", "pr", "view", "52"])
+
+    def test_looks_up_the_base_in_the_selected_repository(self):
+        completed = subprocess.CompletedProcess([], 0, "epic/178-upstream-022\n", "")
+        with patch.object(self.guard.subprocess, "run", return_value=completed) as run:
+            self.assertIsNone(self.guard.reason("gh --repo owner/repo pr merge 52", "/tmp/worktree"))
+        self.assertEqual(run.call_args.args[0][-2:], ["--repo", "owner/repo"])
 
     def test_allows_unrecognized_payloads_and_attended_calls(self):
         self.assertIsNone(self.decision("git status --short"))

@@ -97,6 +97,26 @@ class ReadTest(unittest.TestCase):
             self.assertEqual(skipped, 1)
             self.assertEqual(records[0]["type"], "session_meta")
 
+    def test_report_counts_compaction_events_separately_from_checkpoints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rollout.jsonl"
+            path.write_text("\n".join(json.dumps(row) for row in (
+                {"type": "compacted"},
+                {"type": "worker_checkpoint"},
+                {"type": "worker_checkpoint"},
+            )))
+            rollout = usage.read_rollout(path)
+        report = usage.build_report([rollout])
+        self.assertEqual(report["totals"]["compactions"], 1)
+        self.assertEqual(report["totals"]["worker_checkpoints"], 2)
+        self.assertIn("compactions: 1", usage.format_table(report))
+        self.assertIn("worker_checkpoints: 2", usage.format_table(report))
+
+    def test_report_shows_unknown_when_compaction_evidence_is_absent(self):
+        report = usage.build_report([usage.read_rollout(ROOT_FILE)])
+        self.assertIsNone(report["totals"]["compactions"])
+        self.assertIn("compactions: unknown", usage.format_table(report))
+
 
 class SelectionTest(unittest.TestCase):
     def setUp(self):

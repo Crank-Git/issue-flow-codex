@@ -22,6 +22,9 @@ it: Codex also writes events that only refresh the quota.
 The quota share is the part of the weekly quota that the run used. It reads the
 `rate_limits.primary` window of the root threads. `used_percent` covers the whole
 account, so a root thread already shows the quota that its subagents use.
+
+Compaction and worker checkpoint counts use explicit rollout records. Missing evidence
+returns `null`; a checkpoint record never increments the compaction count.
 """
 
 import argparse
@@ -148,9 +151,18 @@ def read_rollout(path):
     records, skipped = read_jsonl(path)
     row = {"path": str(path), "id": None, "session_id": None, "cwd": None, "role": "root",
            "agent_path": None, "model": None, "samples": [], "last_time": None,
-           "skipped": skipped, "calls": 0, **{name: 0 for name, _ in TOTAL_FIELDS}}
+           "skipped": skipped, "calls": 0, "compactions": None, "worker_checkpoints": None,
+           **{name: 0 for name, _ in TOTAL_FIELDS}}
+    compacted, checkpointed = 0, 0
+    has_compaction, has_checkpoint = False, False
     previous = None
     for record in records:
+        if record.get("type") == "compacted":
+            compacted += 1
+            has_compaction = True
+        elif record.get("type") == "worker_checkpoint":
+            checkpointed += 1
+            has_checkpoint = True
         stamp = parse_time(record.get("timestamp"))
         if stamp is not None and (row["last_time"] is None or stamp > row["last_time"]):
             row["last_time"] = stamp
@@ -177,6 +189,8 @@ def read_rollout(path):
                 previous = totals
             for name, key in TOTAL_FIELDS:
                 row[name] = totals.get(key) or 0
+    row["compactions"] = compacted if has_compaction else None
+    row["worker_checkpoints"] = checkpointed if has_checkpoint else None
     return row
 
 
@@ -247,6 +261,9 @@ def build_report(rollouts, since=None):
          if since is None or (s[0] is not None and s[0] >= since)),
         key=lambda s: (s[0] is None, s[0]),
     )
+    for field in ("compactions", "worker_checkpoints"):
+        evidence = [row[field] for row in rollouts if row[field] is not None]
+        totals[field] = sum(evidence) if evidence else None
     return {"threads": threads, "by_role": by_role, "totals": totals,
             "quota": {"share": quota_share([(used, resets) for _, used, resets in samples])}}
 
@@ -278,6 +295,9 @@ def format_table(report):
     out.append("")
     share = report["quota"]["share"]
     out.append("quota: no quota data" if share is None else f"quota: {share:g}% of the weekly quota")
+    for field in ("compactions", "worker_checkpoints"):
+        value = totals[field]
+        out.append(f"{field}: unknown" if value is None else f"{field}: {value}")
     if totals["skipped_lines"]:
         out.append(f"Skipped {totals['skipped_lines']} line(s) that are not JSON.")
     return "\n".join(out)

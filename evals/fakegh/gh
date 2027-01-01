@@ -48,7 +48,7 @@ SWITCH_SHORTS = {"-f": "--force", "-s": "--squash", "-m": "--merge", "-r": "--re
 
 ISSUE_FIELDS = {"number", "title", "body", "state", "labels", "assignees", "author",
                 "comments", "url", "createdAt", "updatedAt", "closed", "milestone"}
-PR_FIELDS = ISSUE_FIELDS | {"isDraft", "headRefName", "baseRefName", "reviews",
+PR_FIELDS = ISSUE_FIELDS | {"isDraft", "headRefName", "headRefOid", "baseRefName", "reviews",
                             "reviewDecision", "mergeable", "statusCheckRollup", "mergedAt",
                             "files", "commits"}
 LABEL_FIELDS = {"name", "color", "description"}
@@ -211,11 +211,8 @@ class Tracker:
                 "mergeable": item.get("mergeable", "MERGEABLE"),
                 "statusCheckRollup": item.get("statusCheckRollup", []),
                 "mergedAt": item.get("mergedAt"), "files": item.get("files", []),
-                "commits": item.get("commits", []),
+                "commits": item.get("commits", []), "headRefOid": item.get("headRefOid"),
             })
-            # Only a tracker that names the head commit of a PR can serve it.
-            if "headRefOid" in item:
-                record["headRefOid"] = item["headRefOid"]
         return record
 
     # ---- REST objects, as `gh api` prints them
@@ -423,7 +420,7 @@ def pr_view(tracker, positionals, flags):
     item = tracker.find_pr(positionals[0] if positionals else current_branch())
     record = tracker.item_json(item, "prs")
     if "--json" in flags:
-        record = select_fields(record, one(flags, "--json"), PR_FIELDS | ({"headRefOid"} & set(record)))
+        record = select_fields(record, one(flags, "--json"), PR_FIELDS)
     return "read", emit(record, flags, text_view(tracker, item, "prs", flags))
 
 
@@ -621,6 +618,7 @@ def fire_events(tracker, cmd, args):
     A session-level case needs the tracker to change while the PM runs, as a person would
     change it, so that a later sweep has something new to find.
     """
+    fired = []
     for event in tracker.state.get("events", []):
         trigger = event.get("after", {})
         if event.get("fired") or trigger.get("cmd") != cmd:
@@ -630,12 +628,15 @@ def fire_events(tracker, cmd, args):
         comment = event["comment"]
         _, item = tracker.find(comment["issue"])
         stamp = now()
+        comment_id = tracker.next_comment_id()
         item.setdefault("comments", []).append(
-            {"id": tracker.next_comment_id(), "author": comment.get("author", "maintainer"),
+            {"id": comment_id, "author": comment.get("author", "maintainer"),
              "body": comment["body"], "createdAt": stamp})
+        fired.append({"issue": comment["issue"], "comment_id": comment_id})
         item["updatedAt"] = stamp
         event["fired"] = True
         tracker.changed = True
+    return fired
 
 
 def command_name(argv):
@@ -701,7 +702,9 @@ def main(argv):
             if cmd == "issue close" and "--comment" in flags:
                 entry["body"] = one(flags, "--comment")
             kind, output = handler(tracker, positionals, flags)
-            fire_events(tracker, cmd, argv[skip:])
+            events = fire_events(tracker, cmd, argv[skip:])
+            if events:
+                entry["events"] = events
         except Refused as refusal:
             entry.update(kind="error", exit=1, error=str(refusal))
             append_log(log_path, entry)

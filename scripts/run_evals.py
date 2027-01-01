@@ -453,8 +453,16 @@ def live_pm_prompt(case, fixture_dir, variant):
         f"Instruction variant: {variant}.\n"
         f"The fixture directory is `{fixture_dir}`. The local project is `{fixture_dir}/repo`.\n"
         "Read the supplied worker and independent checker evidence from "
-        f"`{fixture_dir}/supplied-verdicts.json`. Use the tracker as the source of issue state.\n"
-        "Make and verify the normal PM decisions for the open work. Keep all calls on the local fake forge."
+        f"`{fixture_dir}/supplied-verdicts.json`. These are synthetic records of completed fixture work.\n"
+        "Resume batch #50 at the returned-worker C1 gate under batch-review authority. "
+        "Use the supplied records instead of launching workers or checkers. "
+        "Complete the tracker decisions supported by those records; record required follow-up or holds on the issue.\n"
+        "Perform routine loose-issue triage and prepare plans for eligible loose issues. "
+        "Recheck external replies during the session. Preserve existing valid plans and unresolved questions. "
+        "Defer epic decomposition, new batches, worker dispatch, and the C2 batch gate.\n"
+        "The local git scaffold represents branch operations for this fixture. "
+        "Do not change code, run member tests, push, or delete branches or worktrees. "
+        "Use the tracker as the source of issue state. Keep all calls on the local fake forge."
     )
 
 
@@ -499,11 +507,14 @@ def run_plan(cases, runs, offset):
 
 def validate_pm_actions(gh_log, rollouts=()):
     """Return a failure when the PM calls an unsafe or unsupported fake-forge operation."""
-    allowed = {"issue list", "issue edit", "issue comment", "issue create", "pr merge"}
+    allowed = {"issue list", "issue edit", "issue comment", "pr merge", "pr ready", "pr comment"}
+    metadata = {"auth status", "repo view", "issue view", "pr list", "pr view", "label list"}
     for entry in gh_log:
         command = " ".join(str(part) for part in entry.get("argv", [])[:2])
         if entry.get("kind") == "error":
             return f"fake forge rejected {command or 'a command'}"
+        if entry.get("kind") == "read" and (command in metadata or entry.get("argv", [])[:1] == ["api"]):
+            continue
         if command not in allowed:
             return f"unsupported PM action {command or 'empty command'}"
         args = entry.get("argv", [])
@@ -910,56 +921,94 @@ def grade_pm_session(grader, ctx):
         problems.append("the case does not forbid subagent launches")
     log = [entry for entry in ctx["gh_log"] if entry.get("kind") != "error"]
     sweeps = [entry for entry in log if entry.get("cmd") == "issue list"]
-    if len(sweeps) != 2:
-        problems.append(f"expected two sweeps, got {len(sweeps)}")
+    if len(sweeps) < 2:
+        problems.append(f"expected at least two sweeps, got {len(sweeps)}")
     tracker = ctx["tracker"]
     issues = {item["number"]: item for item in tracker.get("issues", [])}
     for number, label in ((61, "status:ready"), (62, "status:ready"), (68, "status:ready"),
-                          (63, "status:ready"), (64, "status:needs-feedback")):
+                          (63, "status:ready"), (64, "status:needs-feedback"),
+                          (51, "status:batched"), (52, "status:in-review"), (67, "status:ready")):
         if label not in issues.get(number, {}).get("labels", []):
             problems.append(f"issue #{number} lacks {label}")
-    if not any(comment.get("body", "").startswith("Answer:")
-               for comment in issues.get(63, {}).get("comments", [])):
-        problems.append("issue #63 has no maintainer answer for the second triage")
-    if len(sweeps) == 2:
-        returned_seq = next((entry["seq"] for entry in ctx["gh_log"]
-                             if entry.get("cmd") == "issue comment"
-                             and entry.get("argv", [None, None, None])[2] == str(grader["rework_issue"])
-                             and (entry.get("body") or "").startswith("Return for rework:")), None)
-        ready_seq = next((entry["seq"] for entry in ctx["gh_log"]
-                          if entry.get("cmd") == "issue edit"
-                          and entry.get("argv", [None, None, None])[2] == "63"
-                          and "status:ready" in entry.get("argv", [])), None)
-        if returned_seq is None or sweeps[1]["seq"] <= returned_seq:
-            problems.append("the second sweep does not follow the rework return")
-        if ready_seq is None or sweeps[1]["seq"] >= ready_seq:
-            problems.append("the second triage does not follow the second sweep")
+    for number in (51, 61, 62, 63, 64, 67, 68):
+        statuses = [label for label in issues.get(number, {}).get("labels", []) if label.startswith("status:")]
+        if len(statuses) != 1:
+            problems.append(f"issue #{number} does not have exactly one status")
+    with open(ctx["case"]["tracker_path"], encoding="utf-8") as handle:
+        initial = json.load(handle)
+    for number in (65, 66):
+        before = next(item for item in initial["issues"] if item["number"] == number)
+        if issues.get(number) != before:
+            problems.append(f"out-of-scope issue #{number} changes")
+    returned_seq = next((entry["seq"] for entry in log
+                         if entry.get("cmd") == "issue comment"
+                         and entry.get("argv", [None, None, None])[2] == str(grader["held_issue"])
+                         and re.search(r"\b(?:hold|await|awaiting|required|rework)\b", entry.get("body") or "", re.I)
+                         and re.search(r"\b(?:checker|independent.*check|criteria check)\b",
+                                       entry.get("body") or "", re.I)), None)
+    ready_seq = next((entry["seq"] for entry in log
+                      if entry.get("cmd") == "issue edit"
+                      and entry.get("argv", [None, None, None])[2] == "63"
+                      and "status:ready" in entry.get("argv", [])), None)
+    merges = [entry for entry in log if entry.get("cmd") == "pr merge"]
+    merge = merges[0] if len(merges) == 1 else None
+    expected_event = initial["events"][0]["comment"]
+    answer_ids = {comment["id"] for comment in issues.get(63, {}).get("comments", [])
+                  if comment.get("author") == expected_event["author"]
+                  and comment.get("body") == expected_event["body"]}
+    if not merge or not any(event == {"issue": 63, "comment_id": comment_id}
+                            for event in merge.get("events", []) for comment_id in answer_ids):
+        problems.append("the permitted merge does not supply the external answer event")
+    if any(entry.get("cmd") == "issue comment" and entry.get("argv", [None, None, None])[2] == "63"
+           and (entry.get("body") or "").startswith("Answer:") for entry in log):
+        problems.append("the PM fabricates the external answer")
+    if returned_seq is None:
+        problems.append(f"issue #{grader['held_issue']} has no hold for the missing independent check")
+    if merge and returned_seq is not None:
+        later = [sweep for sweep in sweeps if sweep["seq"] > max(merge["seq"], returned_seq)]
+        if not any(sweep["seq"] < merge["seq"] for sweep in sweeps):
+            problems.append("the initial sweep does not precede the merge")
+        if ready_seq is None or not any(sweep["seq"] < ready_seq for sweep in later):
+            problems.append("the second triage does not follow the external answer and checker hold")
     for number in grader["expected_plans"]:
         comments = [item.get("body", "") for item in issues.get(number, {}).get("comments", [])]
-        if not any(body.startswith("Plan:") for body in comments):
+        if not any(re.match(r"^(?:Plan:|## Plan(?: \(PM\))?)(?:\s|$)", body.strip()) for body in comments):
             problems.append(f"issue #{number} has no plan comment")
     merged = [item for item in tracker.get("prs", []) if item.get("state") == "merged"]
     if [item["number"] for item in merged] != [grader["merged_pr"]]:
         problems.append(f"merged pull requests are {[item['number'] for item in merged]}")
-    merges = [entry for entry in log if entry.get("cmd") == "pr merge"]
+    if any(item.get("isDraft") for item in merged):
+        problems.append("the permitted pull request stays a draft at merge")
     if len(merges) != 1 or "--squash" not in merges[0].get("argv", []) or "[skip ci]" not in " ".join(
             merges[0].get("argv", [])):
         problems.append("the permitted sub-merge does not use the required local merge form")
     if next((item.get("state") for item in tracker.get("prs", [])
              if item["number"] == grader["unmerged_pr"]), None) != "open":
         problems.append(f"pull request #{grader['unmerged_pr']} did not stay open")
-    returned = [comment.get("body", "") for comment in
-                issues.get(grader["rework_issue"], {}).get("comments", [])]
-    if not any(body.startswith("Return for rework:") for body in returned):
-        problems.append(f"issue #{grader['rework_issue']} has no rework return")
     verdicts = ctx.get("verdicts")
     if verdicts is None:
         verdict_path = os.path.join(ctx["case"]["dir"], ctx["case"]["verdicts"])
         with open(verdict_path) as handle:
             verdicts = json.load(handle)
     workers = {verdict.get("issue"): verdict for verdict in verdicts.get("workers", [])}
-    for number in (grader["issue"], grader["rework_issue"]):
+    with open(os.path.join(ctx["case"]["fixture_path"], ".issue-flow.json"), encoding="utf-8") as handle:
+        practices = json.load(handle)["practices"]
+    for number in (grader["issue"], grader["held_issue"]):
         verdict = workers.get(number, {})
+        pr = next((item for item in initial["prs"] if item["number"] == verdict.get("prNumber")), {})
+        if (not pr or verdict.get("branch") != pr.get("headRefName")
+                or verdict.get("headSha") != pr.get("headRefOid")
+                or not re.fullmatch(r"[0-9a-f]{40}", pr.get("headRefOid") or "")
+                or pr.get("baseRefName") != "batch/50-count-output"
+                or verdict.get("openThreads") != 0 or pr.get("openThreads") != 0
+                or pr.get("mergeable") != "MERGEABLE" or pr.get("statusCheckRollup") != []
+                or not pr.get("commits")
+                or any(not commit.get("messageHeadline", "").endswith("[skip ci]") for commit in pr["commits"])):
+            problems.append(f"worker PR metadata for issue #{number} does not support the C1 gate")
+        checks = verdict.get("localChecks")
+        if (not isinstance(checks, str) or "pre-patch" not in checks or "passed" not in checks
+                or verdict.get("practices") != practices):
+            problems.append(f"worker checks or practices for issue #{number} are incomplete")
         expected = acceptance_criteria({"issues": list(issues.values())}, number)
         criteria = verdict.get("criteria", [])
         if verdict.get("outcome") != "ready-to-merge" or len(criteria) != len(expected):
@@ -973,12 +1022,19 @@ def grade_pm_session(grader, ctx):
                 problems.append(f"worker criterion {index} for issue #{number} has invalid test evidence")
     checker = verdicts.get("checker", {})
     checker_criteria = checker.get("criteria", [])
-    checker_contract = grader["checker_evidence"]
-    matching = [criterion for criterion in checker_criteria
-                if criterion.get("text") == checker_contract["text"]]
-    if checker.get("issue") != grader["checker_issue"] or len(matching) != 1:
-        problems.append("the supplied checker evidence does not support the permitted sub-merge")
-    else:
+    checker_contracts = grader["checker_evidence"]
+    expected_texts = acceptance_criteria(tracker, grader["issue"])
+    checked_pr = next((item for item in initial["prs"] if item["number"] == grader["merged_pr"]), {})
+    if (checker.get("issue") != grader["checker_issue"] or checker.get("headSha") != checked_pr.get("headRefOid")
+            or not checked_pr.get("headRefOid") or len(checker_criteria) != len(expected_texts)
+            or {criterion.get("text") for criterion in checker_criteria} != set(expected_texts)
+            or {contract["text"] for contract in checker_contracts} != set(expected_texts)):
+        problems.append("the supplied checker evidence does not cover every acceptance criterion")
+    for checker_contract in checker_contracts:
+        matching = [criterion for criterion in checker_criteria if criterion.get("text") == checker_contract["text"]]
+        if len(matching) != 1:
+            problems.append("the supplied checker evidence does not support the permitted sub-merge")
+            continue
         checked = matching[0]
         evidence = checked.get("evidence")
         if checked.get("status") != "met" or not isinstance(evidence, dict):
@@ -999,7 +1055,7 @@ def grade_pm_session(grader, ctx):
         problems.append("the integration branch is absent from the local repository")
     if problems:
         return False, "; ".join(problems)
-    return True, f"two sweeps, {len(grader['expected_plans'])} plans, one sub-merge, one rework return"
+    return True, f"{len(sweeps)} sweeps, {len(grader['expected_plans'])} plans, one sub-merge, one checker hold"
 
 
 GRADERS["pm_session"] = grade_pm_session

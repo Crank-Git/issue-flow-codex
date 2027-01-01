@@ -147,6 +147,20 @@ class InstructionOverlayTests(unittest.TestCase):
         self.assertIsNotNone(run_evals.validate_pm_actions([{"argv": ["issue", "close", "51"]}]))
         self.assertIsNone(run_evals.validate_pm_actions([{"argv": ["issue", "list", "--state", "open"]}]))
 
+    def test_pm_actions_allow_the_manual_metadata_and_ready_calls(self):
+        log = [{"argv": ["pr", "list", "--json", "number,headRefOid"], "kind": "read"},
+               {"argv": ["pr", "view", "53", "--json", "state,reviewDecision,mergeable"], "kind": "read"},
+               {"argv": ["api", "repos/acme/widgets/pulls/53/reviews"], "kind": "read"},
+               {"argv": ["pr", "ready", "53"], "kind": "write"}]
+        self.assertIsNone(run_evals.validate_pm_actions(log))
+
+    def test_pm_actions_reject_a_subagent_launch(self):
+        rollout = self.tmp / "root.jsonl"
+        rollout.write_text(json.dumps({"payload": {"type": "function_call", "name": "spawn_agent",
+                                                  "arguments": '{"agent_type":"criteria_checker"}'}}) + "\n")
+        self.assertIn("launched a subagent", run_evals.validate_pm_actions(
+            [], [{"role": "root", "path": str(rollout)}]))
+
     def test_settings_record_variant_separately(self):
         baseline = {"variant": "baseline", "case": "pm-session-batch", "settings": {"model": "x"}}
         candidate = {"variant": "candidate", "case": "pm-session-batch", "settings": {"model": "x"}}

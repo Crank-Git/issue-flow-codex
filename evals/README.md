@@ -103,9 +103,39 @@ Evidence: [Codex harness fact 29](docs/specs/pages/codex-harness.md).
 - The hidden tests are copied into a separate clone after the agent has finished.
 - `large` cases run last.
 - `IFE_CODEX` replaces the `codex` binary. The tests use it with `tests/fake_codex.py`.
-- `--suite pm` replays the tracker actions of `pm-session-batch`. The grader checks two
-  sweeps, triage labels, plan comments, checker evidence, one sub-merge, and one return.
+- `--suite pm` replays the tracker actions of `pm-session-batch`. The grader checks at least two
+  sweeps, triage labels, plan comments, complete checker evidence, one sub-merge, and one checker hold.
   The runner reports zero model tokens for this offline replay.
+
+The live PM task resumes the returned-worker gate for an existing batch. It also prepares loose issues without new worker launches.
+Existing `## Plan (PM)` comments remain valid. Extra sweeps remain valid.
+
+The synthetic checker record covers every criterion for one worker. The other worker stays on hold until an independent check is available.
+The fake tracker posts an external answer after the permitted merge. A later sweep must precede triage of that answer.
+The grader rejects a PM-written answer, an early triage, an unsupported merge, and missing checker evidence.
+
+The PM task uses these fake forge operations:
+
+| Task | Supported query |
+|---|---|
+| PR lookup | `gh pr list --state open --json number,title,state,baseRefName,headRefName,headRefOid,isDraft` |
+| Gate metadata | `gh pr view <n> --json state,reviewDecision,mergeable,statusCheckRollup` |
+| Trusted text | The reader's GET requests for issue/PR text, comments, reviews, collaborator permissions, and edit history. |
+| Gate changes | `gh pr ready`, `gh pr merge`, issue status changes, and issue/PR comments. |
+
+The installed GitHub CLI 2.88.1 documents `headRefOid` in `gh pr list --help` and `gh pr view --help`.
+The fake returns the fixture's head commit, or JSON `null` when the fixture has no head commit.
+
+The supplied worker and checker records are synthetic fixture data. They describe PR-side changes that the base fixture does not contain.
+They report no live test or checker execution. The PM uses them as prior fixture evidence at C1.
+
+| C1 requirement | Fixture evidence |
+|---|---|
+| Correct PR and head | Worker branch, PR number, head SHA, and checker head SHA match PR metadata. |
+| Local checks and practices | Worker records include synthetic suite and pre-patch results, tests-first evidence, and the configured practices. |
+| Criterion coverage | Each worker claims every criterion. Only one worker has an independent result for every criterion. |
+| Review and authority | The fixture uses batch-review authority, mergeable PRs, resolved threads, and no pending reviews. |
+| Member CI | PR commits end with `[skip ci]`. Provider checks remain absent. The PM marks the permitted PR ready before merging. |
 
 The worker and checker suites save Codex output, the `gh` log, and rollout files.
 They use `evals/results/<UTC time>/<case>/run-<n>/`.

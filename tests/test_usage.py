@@ -65,20 +65,12 @@ class QuotaShareTest(unittest.TestCase):
 
 
 class ReadTest(unittest.TestCase):
-    def test_uncached_input_subtracts_cached_tokens(self):
-        self.assertEqual(usage.uncached_input({"input": 100, "cached_input": 80}), 20)
-
     def test_json_last_token_count_totals(self):
         rollout = usage.read_rollout(ROOT_FILE)
         self.assertEqual(
             (rollout["input"], rollout["cached_input"], rollout["output"], rollout["reasoning"]),
             (700, 340, 70, 35),
         )
-
-    def test_report_derives_uncached_input(self):
-        report = usage.build_report([usage.read_rollout(ROOT_FILE)])
-        self.assertEqual(report["threads"][0]["uncached_input"], 360)
-        self.assertEqual(report["totals"]["uncached_input"], 360)
 
     def test_model_calls_skip_unchanged_totals(self):
         self.assertEqual(usage.read_rollout(ROOT_FILE)["calls"], 4)

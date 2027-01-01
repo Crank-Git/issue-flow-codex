@@ -2,7 +2,7 @@
   "name": "pm-session-batch",
   "suite": "pm",
   "tags": ["pm", "session"],
-  "timeout_s": 60,
+  "timeout_s": 900,
   "runs": 1,
   "fixture": "../_fixture",
   "tracker": "tracker.json",

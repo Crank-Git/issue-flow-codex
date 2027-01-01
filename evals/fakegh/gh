@@ -702,6 +702,9 @@ def main(argv):
             if cmd == "issue close" and "--comment" in flags:
                 entry["body"] = one(flags, "--comment")
             kind, output = handler(tracker, positionals, flags)
+            if cmd == "pr ready":
+                item = tracker.find_pr(positionals[0])
+                entry["pr_ready"] = {"number": item["number"], "isDraft": item["isDraft"]}
             events = fire_events(tracker, cmd, argv[skip:])
             if events:
                 entry["events"] = events

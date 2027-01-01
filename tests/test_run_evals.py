@@ -462,6 +462,25 @@ class PmSuiteTest(RunnerCase):
                 with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
                     self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
 
+    def test_pm_session_requires_a_ready_transition_before_merge(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        original = source["actions"]
+        ready = next(action for action in original if action[:2] == ["pr", "ready"])
+        late = [action for action in original if action != ready] + [ready]
+        undone = []
+        for action in original:
+            if action[:2] == ["pr", "merge"]:
+                undone.append(["pr", "ready", "53", "--undo"])
+            undone.append(action)
+        undone.append(ready)
+        for name, actions in (("late-ready", late), ("undone-ready", undone)):
+            with self.subTest(name=name):
+                self.out = self.tmp / name
+                with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+                    self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+                detail = " ".join(grade["detail"] for grade in self.results()[0]["graders"])
+                self.assertIn("ready", detail)
+
     def test_pm_session_rejects_missing_or_conflicting_gate_evidence(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         original = json.loads(Path(source["dir"], source["verdicts"]).read_text())

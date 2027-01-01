@@ -952,6 +952,12 @@ def grade_pm_session(grader, ctx):
                       and "status:ready" in entry.get("argv", [])), None)
     merges = [entry for entry in log if entry.get("cmd") == "pr merge"]
     merge = merges[0] if len(merges) == 1 else None
+    if merge:
+        ready_states = [entry["pr_ready"] for entry in log
+                        if entry.get("cmd") == "pr ready" and entry["seq"] < merge["seq"]
+                        and entry.get("pr_ready", {}).get("number") == grader["merged_pr"]]
+        if not ready_states or ready_states[-1].get("isDraft") is not False:
+            problems.append("the permitted pull request has no valid ready transition before merge")
     expected_event = initial["events"][0]["comment"]
     answer_ids = {comment["id"] for comment in issues.get(63, {}).get("comments", [])
                   if comment.get("author") == expected_event["author"]

@@ -72,6 +72,11 @@ class ReadTest(unittest.TestCase):
             (700, 340, 70, 35),
         )
 
+    def test_report_derives_uncached_input(self):
+        report = usage.build_report([usage.read_rollout(ROOT_FILE)])
+        self.assertEqual(report["threads"][0]["uncached_input"], 360)
+        self.assertEqual(report["totals"]["uncached_input"], 360)
+
     def test_model_calls_skip_unchanged_totals(self):
         self.assertEqual(usage.read_rollout(ROOT_FILE)["calls"], 4)
 

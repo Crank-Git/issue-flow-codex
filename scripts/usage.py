@@ -216,6 +216,11 @@ def sum_counts(rows):
     return {field: sum(row[field] for row in rows) for field in COUNT_FIELDS}
 
 
+def uncached_input(row):
+    """Return input tokens that the account did not cache."""
+    return max(0, row["input"] - row["cached_input"])
+
+
 def build_report(rollouts, since=None):
     """Return the usage report for `rollouts`.
 
@@ -228,12 +233,15 @@ def build_report(rollouts, since=None):
     """
     ordered = sorted(rollouts, key=lambda r: (r["role"] != "root", str(r["agent_path"]), str(r["id"])))
     threads = [{"role": r["role"], "agent_path": r["agent_path"], "id": r["id"], "model": r["model"],
-                **{field: r[field] for field in COUNT_FIELDS}} for r in ordered]
+                **{field: r[field] for field in COUNT_FIELDS}, "uncached_input": uncached_input(r)} for r in ordered]
     groups = collections.OrderedDict()
     for thread in threads:
         groups.setdefault(thread["role"], []).append(thread)
-    by_role = [{"role": role, "threads": len(rows), **sum_counts(rows)} for role, rows in groups.items()]
-    totals = {"threads": len(threads), **sum_counts(threads), "skipped_lines": sum(r["skipped"] for r in rollouts)}
+    by_role = [{"role": role, "threads": len(rows), **sum_counts(rows),
+                "uncached_input": sum(row["uncached_input"] for row in rows)} for role, rows in groups.items()]
+    totals = {"threads": len(threads), **sum_counts(threads),
+              "uncached_input": sum(row["uncached_input"] for row in threads),
+              "skipped_lines": sum(r["skipped"] for r in rollouts)}
     samples = sorted(
         (s for r in rollouts if r["role"] == "root" for s in r["samples"]
          if since is None or (s[0] is not None and s[0] >= since)),
@@ -245,16 +253,20 @@ def build_report(rollouts, since=None):
 
 def format_table(report):
     """Return the report as a plain-text table."""
-    headers = ["role", "agent_path", "model", "calls", "input", "cached_input", "output", "reasoning"]
+    headers = ["role", "agent_path", "model", "calls", "input", "cached_input", "uncached_input", "output", "reasoning"]
     lines = [headers]
     for thread in report["threads"]:
         lines.append([thread["role"], thread["agent_path"] or "", thread["model"] or ""]
-                     + [thread[f] for f in COUNT_FIELDS])
+                     + [thread[f] for f in ("calls", "input", "cached_input")]
+                     + [thread["uncached_input"], thread["output"], thread["reasoning"]])
     lines.append([""] * len(headers))
     for group in report["by_role"]:
-        lines.append([group["role"], f"{group['threads']} thread(s)", ""] + [group[f] for f in COUNT_FIELDS])
+        lines.append([group["role"], f"{group['threads']} thread(s)", ""]
+                     + [group[f] for f in ("calls", "input", "cached_input")]
+                     + [group["uncached_input"], group["output"], group["reasoning"]])
     totals = report["totals"]
-    lines.append(["TOTAL", "", ""] + [totals[f] for f in COUNT_FIELDS])
+    lines.append(["TOTAL", "", ""] + [totals[f] for f in ("calls", "input", "cached_input")]
+                 + [totals["uncached_input"], totals["output"], totals["reasoning"]])
     cells = [[str(cell) for cell in line] for line in lines]
     widths = [max(len(line[i]) for line in cells) for i in range(len(headers))]
     out = []

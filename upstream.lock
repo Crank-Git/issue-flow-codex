@@ -2003,8 +2003,14 @@ notes = "Port-only file."
 path = "scripts/run_evals.py"
 mode = "rewritten"
 upstream_sha256 = "6a088386725f4e9c65e23f9cc795482fcfdcace372f6b10e6d47bcbda22739c2"
-notes = "Runs `codex exec` in an isolated `CODEX_HOME` with the role files of the tree, instead of `claude -p`. The graders `hidden_tests`, `verdict`, `diff_scope`, `gh_log`, `checker_verdict`, `refs_unchanged` are ported. The `llm` and `spawns` graders, the pm suite, and the cost budget are dropped; usage comes from `scripts/usage.py`."
+notes = "Runs `codex exec` in an isolated `CODEX_HOME` with the role files of the tree, instead of `claude -p`. The Codex graders and offline PM suite use port-specific actions. Usage comes from `scripts/usage.py`; saved revisions use `scripts/compare_evals.py`."
 upstream_path = "scripts/run-evals.py"
+
+[[file]]
+path = "scripts/compare_evals.py"
+mode = "new"
+upstream_sha256 = ""
+notes = "port-only: compare matched saved revisions under one quota limit (#187)"
 
 [[file]]
 path = "tests/test_run_evals.py"

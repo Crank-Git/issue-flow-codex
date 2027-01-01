@@ -132,3 +132,22 @@ run 2 and asks for `--max-quota-percent off`.
 The limit is approximate. `used_percent` is a whole number, and the check runs between runs.
 One invocation can use the limit plus one run plus up to 1 point. The share also misses the
 quota that run 1 used before its first sample.
+
+### Compare saved revisions
+
+Each run record names its revision and the settings that define a matched case. It reports
+model calls, tracker calls, cached input and input that the cache did not cover. PM fixture
+replays report no model token counts. The usage report derives uncached input by subtracting
+cached input from input.
+
+Compare two saved `results.json` files with:
+
+```
+python3 scripts/compare_evals.py <baseline-results.json> <candidate-results.json>
+```
+
+The comparison requires three complete runs for each case and revision. It checks that the
+settings and cases match, then reports per-case medians. The default combined quota limit is
+3 percent across both result files. A partial run, missing quota sample or quota stop defers
+the decision. The comparison keeps the baseline when candidate graders fail, median input
+falls by less than 10 percent, or median uncached input plus output increases.

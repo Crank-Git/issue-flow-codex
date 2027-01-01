@@ -137,6 +137,53 @@ a POST to a nonexistent endpoint and fails with a 404; the assignment is silent.
 instead. Note that `--set-assignees` replaces the entire assignee list, not append — this is
 the correct behavior for a claim lock, but it will displace any pre-existing assignee.
 
+### Trusted tracker text
+
+| Operation | GitHub and Gitea |
+|---|---|
+| `forge.text.read` | `python3 <pluginRoot>/scripts/trusted_text.py <n> --repo <owner/name> --forge <github\|gitea>` |
+| `forge.text.raw` | `python3 <pluginRoot>/scripts/trusted_text.py <n> --repo <owner/name> --forge <github\|gitea> --raw` |
+
+Always pass `--forge` from the run configuration. Without it, the script calls `gh`.
+The reader returns one JSON object with issue or pull request text, filtered comments and
+reviews, permission results, held-back records and lookup reasons. It accepts text when the
+author has write access or when a person with write access added `status:ready` and no
+person without write access changed the title or body after acceptance. It removes HTML
+comments and invisible characters from accepted outside text.
+
+For GitHub Enterprise, the reader selects the host from the remote that names the
+repository. If no remote names it, or several remotes name it on different hosts, pass
+`--host <host>` or set `GH_HOST`.
+
+The permission check uses GitHub's collaborator-permission endpoint and Gitea's matching
+repository endpoint ([GitHub permissions](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user),
+[Gitea 1.25 permissions](https://docs.gitea.com/api/1.25/operations/repo-get-repo-permissions/)).
+`write`, `maintain` and `admin` permit text. Gitea also reports `owner` as write access.
+A failed permission lookup grants no access. The reader does not infer permission from
+organization membership.
+
+GitHub provides label, title and body edit history. A later title or body edit by a person
+without write access ends acceptance. Gitea does not provide a complete body edit history.
+The reader checks the available label history and rejects acceptance for a Gitea pull
+request when the forge cannot prove who added the label. On Gitea, `--raw` also checks that
+no team can edit the body without write access to the code. If the reader cannot check the
+team records, it returns no body.
+
+Use `--raw` only to edit a body that the loop maintains. It prints the unmodified body only
+when the author and every editor have write access. On GitHub it checks each body editor.
+On Gitea it checks the author and team permissions because Gitea has no body edit history.
+If the command fails, do not write the output file back: shell redirection can leave it
+empty. A successful raw read is the condition for any body update.
+
+The `hooks/guard-tracker-read.py` PreToolUse hook denies direct `gh` and `tea` shell reads
+that print issue, pull request, comment or review text. It allows metadata reads, including
+the wait sweep, and recognizes calls wrapped with `rtk`. It only runs in a repository with
+`.issue-flow.json`. The guard fails open on an unexpected payload. It cannot inspect a
+script, a program or endpoint hidden in a variable, a GraphQL query loaded from a file, or
+an MCP call. It is a shell guard, not a security boundary; use branch protection for
+enforcement outside the shell. Set `ISSUE_FLOW_READ_GUARD=off` in the hook environment to
+disable it.
+
 ### Pull requests
 
 | Operation | GitHub (`gh`) | Gitea (`tea`) | Gitea MCP |

@@ -144,14 +144,22 @@ Pass `--codex-version` when you run an eval that you will compare. The record al
 Python version and the fake forge file digest. The comparison defers when any tool version is
 missing or differs between revisions.
 
-Compare two saved `results.json` files with:
+Use the same quota ledger for the baseline and candidate commands. The ledger records both
+quota samples and one identity. Each result file records the samples that the ledger held
+when that revision finished. The comparison requires both results to name the same ledger.
+
+Run the baseline and candidate with the same `--quota-ledger` path. Then compare their
+saved `results.json` files with:
 
 ```
 python3 scripts/compare_evals.py <baseline-results.json> <candidate-results.json>
 ```
 
+The command prints one JSON line.
+
 The comparison requires three complete runs for each case and revision. It checks that the
-settings and cases match, then reports per-case medians. The default combined quota limit is
-3 percent across both result files. A partial run, missing quota sample or quota stop defers
-the decision. The comparison keeps the baseline when candidate graders fail, median input
-falls by less than 10 percent, or median uncached input plus output increases.
+settings and cases match, then reports per-case medians. The default quota limit is 3 percent
+across the full ledger span. The comparison uses the candidate file's cumulative samples, so
+it includes the gap between revision runs. A partial run, missing quota sample or quota stop
+defers the decision. The comparison keeps the baseline when candidate graders fail, median
+input falls by less than 10 percent, or median uncached input plus output increases.

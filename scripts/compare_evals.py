@@ -22,8 +22,26 @@ def main(argv=None):
     except (OSError, ValueError) as error:
         print(f"compare_evals.py: cannot read result file: {error}", file=sys.stderr)
         return 2
+    for label, value in (("baseline", baseline), ("candidate", candidate)):
+        error = None
+        if not isinstance(value, dict):
+            error = "top level must be an object"
+        elif not isinstance(value.get("records"), list):
+            error = "records must be a list"
+        else:
+            for index, record in enumerate(value["records"]):
+                if not isinstance(record, dict):
+                    error = f"record {index} must be an object"
+                    break
+                graders = record.get("graders")
+                if not isinstance(graders, list) or any(not isinstance(grader, dict) for grader in graders):
+                    error = f"record {index} graders must be a list of objects"
+                    break
+        if error:
+            print(f"compare_evals.py: invalid {label} results: {error}", file=sys.stderr)
+            return 2
     comparison = run_evals.compare_results(baseline, candidate, quota_limit=args.quota_limit)
-    print(json.dumps(comparison, indent=2))
+    print(json.dumps(comparison, separators=(",", ":")))
     return 0 if comparison["decision"] == "adopt" else 1
 
 

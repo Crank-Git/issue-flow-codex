@@ -32,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -1052,11 +1053,15 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
     """
     result = {"decision": "defer", "reason": None, "cases": {}, "baseline_revision": None,
               "candidate_revision": None, "input_reduction": None, "quota_share": None}
+    if not isinstance(baseline, dict) or not isinstance(candidate, dict):
+        result["reason"] = "result file must contain a JSON object"
+        return result
     if quota_stopped or baseline.get("partial") or candidate.get("partial"):
         result["reason"] = "quota stop or partial run leaves incomplete evidence"
         return result
     left, right = baseline.get("records", []), candidate.get("records", [])
-    if not left or not right or not all(isinstance(row, dict) for row in left + right):
+    if (not isinstance(left, list) or not isinstance(right, list) or not left or not right
+            or not all(isinstance(row, dict) for row in left + right)):
         result["reason"] = "one revision has no run records"
         return result
     if any(row.get("comparable") is False for row in left + right):
@@ -1112,10 +1117,16 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
             result["reason"] = f"case {name} settings do not match"
             return result
         case_definitions = load_cases(os.path.join(ROOT, "evals"), old[0]["suite"], name)
-        expected_contract = [grader["type"] for grader in case_definitions[0]["graders"]] if case_definitions else None
-        if (not expected_contract or any(r.get("grader_contract") != expected_contract for r in old + new)
-                or any([grader.get("type") for grader in r.get("graders", [])] != expected_contract
-                       for r in old + new)):
+        if len(case_definitions) != 1 or case_definitions[0]["name"] != name:
+            result["reason"] = f"case {name} is not one exact case name"
+            return result
+        expected_contract = [grader["type"] for grader in case_definitions[0]["graders"]]
+        if any(not isinstance(r.get("graders"), list)
+               or any(not isinstance(grader, dict) for grader in r["graders"]) for r in old + new):
+            result["reason"] = f"case {name} has malformed grader evidence"
+            return result
+        if (any(r.get("grader_contract") != expected_contract for r in old + new)
+                or any([grader.get("type") for grader in r["graders"]] != expected_contract for r in old + new)):
             result["reason"] = f"case {name} grader evidence does not match its trusted case definition"
             return result
         complete = all(isinstance(r.get("usage"), dict)
@@ -1150,9 +1161,18 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
         return result
     reduction = (totals["baseline_input"] - totals["candidate_input"]) / totals["baseline_input"]
     result["input_reduction"] = round(reduction, 4)
-    old_quota, new_quota = baseline.get("quota_share"), candidate.get("quota_share")
-    has_quota = all(isinstance(value, (int, float)) for value in (old_quota, new_quota))
-    result["quota_share"] = old_quota + new_quota if has_quota else None
+    ledger_id = baseline.get("quota_ledger_id")
+    old_samples, new_samples = baseline.get("quota_samples"), candidate.get("quota_samples")
+    valid_samples = all(isinstance(samples, list) and samples and all(
+        isinstance(sample, list) and len(sample) == 2 and all(
+            isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+            for value in sample) for sample in samples) for samples in (old_samples, new_samples))
+    if (not isinstance(ledger_id, str) or not ledger_id.strip()
+            or candidate.get("quota_ledger_id") != ledger_id or not valid_samples
+            or new_samples[:len(old_samples)] != old_samples):
+        result["reason"] = "quota evidence does not come from one shared ledger"
+        return result
+    result["quota_share"] = usage.quota_share([(sample[0], sample[1]) for sample in new_samples])
     if result["quota_share"] is None:
         result["reason"] = "quota evidence is missing"
     elif result["quota_share"] >= quota_limit:
@@ -1298,8 +1318,10 @@ def main(argv=None):
     os.makedirs(out, exist_ok=True)
     results = {"suite": args.suite, "worker_model": args.worker_model, "worker_effort": args.worker_effort,
                "dispatcher_model": DISPATCHER_MODEL, "started": stamp, "finished": None,
-               "partial": False, "stop_reason": None, "quota_share": None, "records": []}
+               "partial": False, "stop_reason": None, "quota_share": None,
+               "quota_ledger_id": None, "quota_samples": [], "records": []}
     prior_samples = []
+    quota_ledger_id = uuid.uuid4().hex if args.quota_ledger else None
     if args.quota_ledger and os.path.isfile(args.quota_ledger):
         try:
             with open(args.quota_ledger, encoding="utf-8") as handle:
@@ -1318,6 +1340,9 @@ def main(argv=None):
                 print(f"error: invalid quota ledger sample at index {index}", file=sys.stderr)
                 return 2
             prior_samples.append((sample[0], sample[1]))
+        saved_id = ledger.get("id")
+        if isinstance(saved_id, str) and saved_id.strip():
+            quota_ledger_id = saved_id
     plan = [(case, k) for case in cases for k in range(1, (args.runs or case.get("runs", 1)) + 1)]
     for index, (case, run_number) in enumerate(plan):
         reason = None if args.suite == "pm" else quota_exceeded(results, out, args.max_quota_percent, prior_samples)
@@ -1333,13 +1358,23 @@ def main(argv=None):
             return 2
         results["records"].append(record)
         if args.quota_ledger:
-            write_json(args.quota_ledger, {"samples": prior_samples + quota_samples(out, results["records"])})
+            results["quota_ledger_id"] = quota_ledger_id
+            results["quota_samples"] = [list(sample) for sample in prior_samples + quota_samples(out, results["records"])]
+            results["quota_share"] = usage.quota_share([tuple(sample) for sample in results["quota_samples"]])
+            write_json(args.quota_ledger, {"id": quota_ledger_id, "samples": results["quota_samples"]})
         write_json(os.path.join(out, "results.json"), results)
         print(summary_line(record), flush=True)
 
     results["finished"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    samples = quota_samples(out, results["records"])
+    if args.quota_ledger:
+        samples = prior_samples + quota_samples(out, results["records"])
+    else:
+        samples = quota_samples(out, results["records"])
+    results["quota_samples"] = [list(sample) for sample in samples]
+    results["quota_ledger_id"] = quota_ledger_id
     results["quota_share"] = usage.quota_share(samples)
+    if args.quota_ledger:
+        write_json(args.quota_ledger, {"id": quota_ledger_id, "samples": results["quota_samples"]})
     write_json(os.path.join(out, "results.json"), results)
     summary = {**summarize(results["records"]), "partial": results["partial"],
                "stop_reason": results["stop_reason"]}

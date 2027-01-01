@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import run_evals  # noqa: E402
+import compare_evals  # noqa: E402
 
 FAKE = ROOT / "tests" / "fake_codex.py"
 CASE = "worker-easy-negative-qty"
@@ -590,6 +591,31 @@ class QuotaLimitTest(unittest.TestCase):
         self.assertEqual(run_case.call_count, 0)
         self.assertEqual(code, 1)
 
+    def test_shared_ledger_records_the_full_span_in_each_result(self):
+        ledger = self.out / "quota.json"
+        case = run_evals.load_cases(str(ROOT / "evals"), "worker", CASE)
+
+        def invoke(out, samples):
+            def fake_run_case(selected, suite, number, args, run_dir):
+                write_root_rollout(run_dir, samples)
+                return {"case": selected["name"], "outcome": "pass", "graders": [], "run": number,
+                        "usage": {"input": 0, "output": 0}, "error": None}
+            with mock.patch.object(run_evals, "run_case", side_effect=fake_run_case), \
+                    mock.patch.object(run_evals, "load_cases", return_value=case), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                return run_evals.main(["--suite", "worker", "--case", CASE, "--runs", "1",
+                                       "--out", str(out), "--quota-ledger", str(ledger),
+                                       "--max-quota-percent", "off"])
+
+        first_out, second_out = self.out / "base", self.out / "candidate"
+        self.assertEqual(invoke(first_out, [(0, self.WINDOW), (1, self.WINDOW)]), 0)
+        self.assertEqual(invoke(second_out, [(2, self.WINDOW), (3.1, self.WINDOW)]), 0)
+        baseline = json.loads((first_out / "results.json").read_text())
+        candidate = json.loads((second_out / "results.json").read_text())
+        self.assertEqual(baseline["quota_ledger_id"], candidate["quota_ledger_id"])
+        self.assertEqual(candidate["quota_samples"][:len(baseline["quota_samples"])], baseline["quota_samples"])
+        self.assertEqual(candidate["quota_share"], 3.1)
+
     def test_corrupt_quota_ledger_json_exits_with_one_error_line(self):
         ledger = self.out / "quota.json"
         ledger.write_text("{")
@@ -634,8 +660,11 @@ class ComparisonTest(unittest.TestCase):
     def pair(self):
         baseline = [self.record("base", n, 100, 40, 20) for n in (1, 2, 3)]
         candidate = [self.record("cand", n, 80, 30, 20) for n in (1, 2, 3)]
-        return {"partial": False, "quota_share": 0, "records": baseline}, \
-            {"partial": False, "quota_share": 0, "records": candidate}
+        samples = [[0, 1900000000], [0, 1900000000]]
+        return {"partial": False, "quota_share": 0, "quota_ledger_id": "test-ledger",
+                "quota_samples": samples, "records": baseline}, \
+            {"partial": False, "quota_share": 0, "quota_ledger_id": "test-ledger",
+             "quota_samples": samples, "records": candidate}
 
     def test_complete_pair_reports_medians_and_applies_both_limits(self):
         base, candidate = self.pair()
@@ -650,6 +679,19 @@ class ComparisonTest(unittest.TestCase):
             row["grader_contract"] = ["verdict"]
             row["graders"] = [{"type": "verdict", "passed": True}]
         self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_comparison_defers_for_noncanonical_case_names(self):
+        cases = ("worker-*", "../worker-easy-negative-qty", "worker-easy-negative-qty-alias")
+        for case_name in cases:
+            with self.subTest(case=case_name):
+                base, candidate = self.pair()
+                definitions = run_evals.load_cases(str(ROOT / "evals"), "worker", case_name)
+                expected = [grader["type"] for grader in definitions[0]["graders"]] if definitions else []
+                for row in base["records"] + candidate["records"]:
+                    row["case"] = case_name
+                    row["grader_contract"] = expected
+                    row["graders"] = [{"type": name, "passed": True} for name in expected]
+                self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
 
     def test_combined_cost_uses_sum_of_component_medians(self):
         base, candidate = self.pair()
@@ -768,15 +810,56 @@ class ComparisonTest(unittest.TestCase):
     def test_combined_quota_share_uses_one_limit(self):
         base, candidate = self.pair()
         base["quota_share"], candidate["quota_share"] = 2, 2
+        base["quota_samples"] = [[0, 1900000000], [2, 1900000000]]
+        candidate["quota_samples"] = base["quota_samples"] + [[4, 1900000000]]
         result = run_evals.compare_results(base, candidate, quota_limit=3)
         self.assertEqual(result["decision"], "defer")
         self.assertIn("combined revision quota", result["reason"])
+
+    def test_quota_check_uses_the_full_shared_ledger_span(self):
+        base, candidate = self.pair()
+        base["quota_share"] = 1
+        base["quota_samples"] = [[0, 1900000000], [1, 1900000000]]
+        candidate["quota_share"] = 1.1
+        candidate["quota_samples"] = base["quota_samples"] + [[2, 1900000000], [3.1, 1900000000]]
+        result = run_evals.compare_results(base, candidate, quota_limit=3)
+        self.assertEqual(result["decision"], "defer")
+        self.assertEqual(result["quota_share"], 3.1)
 
     def test_same_revision_yields_no_adoption_decision(self):
         base, candidate = self.pair()
         for row in candidate["records"]:
             row["revision"] = "base"
         self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_cli_prints_one_json_line(self):
+        base, candidate = self.pair()
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / name for name in ("base.json", "candidate.json")]
+            for path, result in zip(paths, (base, candidate)):
+                path.write_text(json.dumps(result))
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = compare_evals.main([str(paths[0]), str(paths[1])])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(stdout.getvalue().splitlines()), 1)
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_cli_rejects_malformed_result_shapes_with_one_error_line(self):
+        base, candidate = self.pair()
+        cases = (([], candidate), (None, candidate), (base, []), (base, None),
+                 ({**base, "records": [{**base["records"][0], "graders": ["verdict"]}]}, candidate))
+        with tempfile.TemporaryDirectory() as directory:
+            for index, (left, right) in enumerate(cases):
+                paths = [Path(directory) / f"base-{index}.json", Path(directory) / f"candidate-{index}.json"]
+                paths[0].write_text(json.dumps(left))
+                paths[1].write_text(json.dumps(right))
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = compare_evals.main([str(paths[0]), str(paths[1])])
+                self.assertNotEqual(code, 0)
+                self.assertEqual(len(stderr.getvalue().splitlines()), 1)
+                self.assertNotIn("Traceback", stderr.getvalue())
 
 
 if __name__ == "__main__":

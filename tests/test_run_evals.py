@@ -228,9 +228,10 @@ class RecordTest(RunnerCase):
         self.assertTrue(all(g["passed"] for g in record["graders"]), record["graders"])
 
     def test_record_names_revision_settings_and_uncached_tokens(self):
-        self.run_suite("worker-pass")
+        self.run_suite("worker-pass", "--codex-version", "test-codex")
         record = self.results()[0]
         self.assertTrue(record["revision"])
+        self.assertEqual(record["tool_versions"]["codex"], "test-codex")
         self.assertEqual(record["settings"]["rtk"], "disabled")
         self.assertEqual(record["usage"]["uncached_input"],
                          record["usage"]["input"] - record["usage"]["cached_input"])
@@ -585,6 +586,7 @@ class ComparisonTest(unittest.TestCase):
     @staticmethod
     def record(revision, case, run, input_tokens, uncached, output, passed=True, tracker_calls=2):
         return {"revision": revision, "case": case, "run": run, "suite": "worker",
+                "tool_versions": {"codex": "0.166.0", "python": "3.13.1", "fake_gh": "fixture-v1"},
                 "settings": {"model": "m", "effort": "low", "rtk": "disabled",
                              "permission_profile": "issue_flow", "fixture": "f"},
                 "outcome": "pass" if passed else "fail", "graders": [{"passed": passed}],
@@ -618,6 +620,18 @@ class ComparisonTest(unittest.TestCase):
         result = run_evals.compare_results(base, candidate)
         self.assertEqual(result["decision"], "defer")
         self.assertIn("settings", result["reason"])
+
+    def test_mismatched_tool_versions_yield_no_decision(self):
+        base, candidate = self.pair()
+        candidate["records"][0]["tool_versions"]["codex"] = "0.167.0"
+        result = run_evals.compare_results(base, candidate)
+        self.assertEqual(result["decision"], "defer")
+        self.assertIn("tool versions", result["reason"])
+
+    def test_missing_tool_versions_yield_no_decision(self):
+        base, candidate = self.pair()
+        del candidate["records"][0]["tool_versions"]
+        self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
 
     def test_incomplete_pair_yields_no_decision(self):
         base, candidate = self.pair()

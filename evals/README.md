@@ -140,6 +140,10 @@ model calls, tracker calls, cached input and input that the cache did not cover.
 replays report no model token counts. The usage report derives uncached input by subtracting
 cached input from input.
 
+Pass `--codex-version` when you run an eval that you will compare. The record also stores the
+Python version and the fake forge file digest. The comparison defers when any tool version is
+missing or differs between revisions.
+
 Compare two saved `results.json` files with:
 
 ```

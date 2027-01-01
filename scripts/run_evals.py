@@ -882,6 +882,7 @@ def run_pm_case(case, run_number, args, run_dir):
         shutil.rmtree(sandbox, ignore_errors=True)
     passed = not error and all(grade["passed"] for grade in graders)
     record = {"case": case["name"], "run": run_number, "suite": "pm", "revision": revision_id(),
+              "tool_versions": tool_versions("not used"),
               "settings": run_settings(case, None, None), "graders": graders,
               "outcome": "pass" if passed else "error" if error else "fail", "error": error,
               "duration_s": round(duration, 3), "usage": {"input": 0, "output": 0},
@@ -958,7 +959,8 @@ def run_case(case, suite, run_number, args, run_dir):
     counts["uncached_input"] = max(0, counts["input"] - counts["cached_input"])
     record = {
         "case": case["name"], "run": run_number, "suite": suite,
-        "revision": revision_id(), "settings": run_settings(case, model, effort),
+        "revision": revision_id(), "tool_versions": tool_versions(args.codex_version),
+        "settings": run_settings(case, model, effort),
         "worker_model": model, "worker_effort": effort, "dispatcher_model": DISPATCHER_MODEL,
         "graders": graders, "outcome": outcome, "error": error,
         "duration_s": round(duration, 3),
@@ -998,6 +1000,15 @@ def run_settings(case, model, effort):
             "permission_profile": "issue_flow", "fixture": digest.hexdigest(), "fake_forge": "fakegh"}
 
 
+def tool_versions(codex_version):
+    """Return the external and local tool versions for one eval run."""
+    fake_gh = os.path.join(ROOT, "evals", "fakegh", "gh")
+    with open(fake_gh, "rb") as handle:
+        fake_gh_version = hashlib.sha256(handle.read()).hexdigest()
+    python_version = ".".join(map(str, sys.version_info[:3]))
+    return {"codex": codex_version, "python": python_version, "fake_gh": fake_gh_version}
+
+
 def median(values):
     """Return the median of numeric values, or None when the values are incomplete."""
     values = [value for value in values if isinstance(value, (int, float))]
@@ -1032,6 +1043,15 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
     left, right = baseline.get("records", []), candidate.get("records", [])
     if not left or not right or not all(isinstance(row, dict) for row in left + right):
         result["reason"] = "one revision has no run records"
+        return result
+    versions = [row.get("tool_versions") for row in left + right]
+    if any(not isinstance(version, dict) or not version
+           or any(not isinstance(value, str) or not value.strip() for value in version.values())
+           for version in versions):
+        result["reason"] = "tool version evidence is missing"
+        return result
+    if any(version != versions[0] for version in versions[1:]):
+        result["reason"] = "tool versions do not match across revisions"
         return result
     revisions = {r.get("revision") for r in left}, {r.get("revision") for r in right}
     if any(len(values) != 1 or None in values or "unknown" in values for values in revisions):
@@ -1210,6 +1230,8 @@ def main(argv=None):
     parser.add_argument("--out", help="the results directory (default evals/results/<UTC time>)")
     parser.add_argument("--worker-model", help="model of the role that the suite spawns; set in the isolated role copy")
     parser.add_argument("--worker-effort", choices=EFFORTS, help="model_reasoning_effort of that role copy")
+    parser.add_argument("--codex-version", default=os.environ.get("IFE_CODEX_VERSION"),
+                        help="Codex version used for every run in this comparison")
     parser.add_argument("--max-quota-percent", type=quota_limit, default=3.0, metavar="P|off",
                         help="stop before a new run when this invocation used P%% of the weekly quota (default 3)")
     parser.add_argument("--keep", action="store_true", help="keep each sandbox for inspection")

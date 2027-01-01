@@ -90,6 +90,8 @@ class PlannerHandoffTextTest(unittest.TestCase):
             "## Starting a deploy", 1)[0]
         self.assertIn("git -C <worktree-path> revert -m 1", revert)
         self.assertIn("squash merge: do not add -m", revert)
+        self.assertIn("worktree.py remove", revert)
+        self.assertIn("revert --abort", revert)
         self.assertIn("If the revert conflicts", revert)
         self.assertIn("If the cause is external", revert)
         self.assertIn("`status:deploy-failed` on the tracking issue", revert)

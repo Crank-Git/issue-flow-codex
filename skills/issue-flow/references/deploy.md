@@ -178,6 +178,7 @@ git fetch <remote> <deploy-branch>
 python3 <pluginRoot>/scripts/worktree.py create --project <dir> --task revert_<n> --branch revert/<n>-<slug> --base <remote>/<deploy-branch> --remote <remote>
 git -C <worktree-path> revert --no-edit <sha>       # squash merge: do not add -m
 git -C <worktree-path> push <remote> revert/<n>-<slug>
+python3 <pluginRoot>/scripts/worktree.py remove --project <dir> --task revert_<n>
 ```
 
 For a merge commit, use `git -C <worktree-path> revert -m 1 --no-edit <sha>`. The
@@ -186,10 +187,11 @@ Open a pull request from `revert/<n>-<slug>` to `<deploy-branch>`. The GitHub CL
 create a revert pull request with `gh pr revert <number>` when the installed version
 supports it. The command accepts a pull request number, URL, or branch.
 
-If the revert conflicts, abort it and remove its worktree and local branch. Open no pull
-request. If the cause is external, such as config, secret, quota, or infrastructure,
-open no revert pull request. Report later merges on the deploy branch in the offer. Also
-report each database migration. A code revert does not roll a migration back.
+If the revert conflicts, run `git -C <worktree-path> revert --abort`. Remove its
+worktree and local branch. Open no pull request. If the cause is external, such as config,
+secret, quota, or infrastructure, open no revert pull request. Report later merges on the
+deploy branch in the offer. Also report each database migration. A code revert does not
+roll a migration back.
 
 After the operator chooses:
 

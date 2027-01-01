@@ -1093,9 +1093,11 @@ class TrustedTrackerTextConsumersTest(unittest.TestCase):
 
     def test_worker_reads_the_batch_before_its_issue_through_the_reader(self):
         text = (SKILL_DIR.parent.parent / "agents/issue-worker.md").read_text()
-        self.assertIn("Read the batch issue", text)
+        self.assertIn("Read the accepted batch", text)
         self.assertIn("trusted_text.py", text)
         self.assertIn("accepted: false", text)
+        self.assertIn("skip the cross-check validation below", text)
+        self.assertLess(text.index("Read the accepted batch"), text.index("Then read your issue"))
         self.assertNotIn("gh api repos/<owner>/<repo>/issues/comments/<id>", text)
 
     def test_collaboration_sweep_uses_the_trusted_reader_for_text(self):

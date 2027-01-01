@@ -371,14 +371,17 @@ skip this section.
 - The PM may push a sibling's finding to you mid-run if it breaks an assumption you are
   working from. Treat it as authoritative, the same as any PM message.
 
-## First action — check the cross-check, before anything else
+## First action — read tracker text before you plan
 
-**Read tracker text through the reader before you plan or edit.** Read the batch issue
-first, even when the batch has one member. Then read your issue. A standalone worker reads
-its own issue only. This order applies to replacement workers too.
+**Read tracker text through the reader before you plan or edit.** Read the accepted batch
+issue first, even when the batch has one member. Then read your issue. A standalone worker
+reads its own issue only. This order applies to replacement workers too.
+
+Run `python3 <pluginRoot>/scripts/trusted_text.py <n> --repo <owner/name> --forge <type>`.
+Use the `forge` block in your brief. Check the `accepted` field before you use the text.
 
 1. Does the brief say `members` > 1? If `batch` says `standalone`, or `members` is 1,
-   skip this section entirely. No `members` line at all → treat the batch as
+   skip the cross-check validation below. No `members` line at all → treat the batch as
    multi-member and keep checking; you cannot count the batch yourself, and assuming
    "single" is the cheap way to build against an unchecked plan.
 2. **Is there a `crossCheck` line in the brief at all?** Look for its absence, not only for
@@ -389,15 +392,15 @@ its own issue only. This order applies to replacement workers too.
 3. Absent, empty, `pending`, `TBD`, or `n/a` on a multi-member batch → **return `blocked`
    now**, with
    `blocker: "crossCheck absent — the batch cross-check had not run when I was launched"`.
-4. Present → read the batch issue with `trusted_text.py` and find the comment URL in its
-   filtered comments. Do not use a raw CLI or API call to read the comment. A failed reader,
+4. Present → find the comment URL in the batch issue's filtered comments. Do not use a raw
+   CLI or API call to read the comment. A failed reader,
    missing CLI or missing comment → **return `blocked`** with the URL and the reason.
 5. Resolves → read the accepted issue text. It records what a sibling already built, which plan was narrowed and
    why, and which shared resources are yours. Then start the runbook.
 
-Use `trusted_text.py` for the batch issue and then your issue. If either read fails, return
-`blocked` before you plan. If either result has `accepted: false`, return `blocked` with its
-reason. Do no research and write no code before this passes. The cross-check exists to correct plans
+Use the reader for each required issue in the order above. If either read fails, return
+`blocked` before you plan. If either result has `accepted: false`, return `blocked` with its reason.
+Do no research and write no code before this passes. The cross-check exists to correct plans
 *before* they are built, so a worker that starts without it is building the thing the check
 was meant to prevent, and every minute it runs makes that more expensive to undo. Refusing
 costs one turn and is always the cheaper error.

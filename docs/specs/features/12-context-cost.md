@@ -87,6 +87,12 @@ flowchart TD
 5. If the comparison lacks data, keep the previous instructions.
 6. Apply the decision rule to each role separately.
 
+The eval runner accepts `--quota-ledger <path>` to share observed quota samples across
+invocations. The ledger stores only `used_percent` and `resets_at` samples. An offline PM
+replay reports tracker calls, but it has no model token or turn evidence and cannot enter
+a comparison. A supplied complete PM record can enter a comparison when it includes the
+same identity, grader and usage fields as a live record.
+
 ### Run a batch
 
 ```mermaid
@@ -130,6 +136,8 @@ Use the same fake forge and the same Codex permission profile. Grade the tracker
 - Reject an increase in the sum of median uncached input plus median output. Show extra turns and tracker calls separately.
 - If the baseline fails a required gate, fix the case or the defect before comparison. Never count a skipped step as a saving.
 - If approval or quota runs out, keep the comparison tools and defer the decision. Report any missing data.
+- Require each run's grader identities to match the case contract and its outcome to match its grader results.
+- Report extra model calls from call counts. Report extra turns as unknown when the rollout does not provide that evidence.
 
 ### Reference limits
 

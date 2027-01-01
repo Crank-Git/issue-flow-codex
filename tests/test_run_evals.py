@@ -577,6 +577,19 @@ class QuotaLimitTest(unittest.TestCase):
         self.assertTrue(summary["partial"])
         self.assertIn("--max-quota-percent off", summary["stop_reason"])
 
+    def test_shared_ledger_stops_a_new_invocation_before_its_first_run(self):
+        ledger = self.out / "quota.json"
+        ledger.write_text(json.dumps({"samples": [[10, self.WINDOW], [14, self.WINDOW]]}))
+        case = run_evals.load_cases(str(ROOT / "evals"), "worker", CASE)
+        with mock.patch.object(run_evals, "run_case") as run_case, \
+                mock.patch.object(run_evals, "load_cases", return_value=case), \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = run_evals.main(["--suite", "worker", "--case", CASE, "--runs", "1",
+                                   "--out", str(self.out / "next"), "--quota-ledger", str(ledger),
+                                   "--max-quota-percent", "3"])
+        self.assertEqual(run_case.call_count, 0)
+        self.assertEqual(code, 1)
+
     def test_rejects_a_limit_that_is_not_a_number(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             run_evals.main(["--suite", "worker", "--max-quota-percent", "lots", "--out", str(self.out)])
@@ -589,7 +602,8 @@ class ComparisonTest(unittest.TestCase):
                 "tool_versions": {"codex": "0.166.0", "python": "3.13.1", "fake_gh": "fixture-v1"},
                 "settings": {"model": "m", "effort": "low", "rtk": "disabled",
                              "permission_profile": "issue_flow", "fixture": "f", "fake_forge": "fakegh"},
-                "outcome": "pass" if passed else "fail", "graders": [{"passed": passed}],
+                "outcome": "pass" if passed else "fail", "grader_contract": ["hidden_tests"],
+                "graders": [{"type": "hidden_tests", "passed": passed}],
                 "usage": {"input": input_tokens, "cached_input": input_tokens - uncached,
                           "uncached_input": uncached, "output": output,
                           "calls": 4}, "tracker_calls": tracker_calls}
@@ -606,6 +620,34 @@ class ComparisonTest(unittest.TestCase):
         self.assertEqual(result["decision"], "adopt")
         self.assertEqual(result["cases"]["small"]["baseline"]["median_input"], 100)
         self.assertEqual(result["cases"]["small"]["candidate"]["median_uncached_plus_output"], 50)
+
+    def test_grader_contract_rejects_omitted_or_changed_graders(self):
+        base, candidate = self.pair()
+        for row in base["records"] + candidate["records"]:
+            row["grader_contract"] = ["hidden_tests", "gate"]
+            row["graders"] = [{"type": name, "passed": True} for name in row["grader_contract"]]
+        candidate["records"][0]["graders"].pop()
+        self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_combined_cost_uses_sum_of_component_medians(self):
+        base, candidate = self.pair()
+        vals = [(0, 100), (10, 10), (100, 0)]
+        for row, (uncached, output) in zip(base["records"], vals):
+            row["usage"].update(uncached_input=uncached, output=output)
+        result = run_evals.compare_results(base, candidate)
+        self.assertEqual(result["cases"]["small"]["baseline"]["median_uncached_plus_output"], 20)
+
+    def test_comparison_reports_extra_calls_and_turns(self):
+        base, candidate = self.pair()
+        for row in base["records"]:
+            row["extra_turns"] = 1
+        for row in candidate["records"]:
+            row["extra_turns"] = 3
+        result = run_evals.compare_results(base, candidate)
+        self.assertEqual(result["cases"]["small"]["baseline"]["median_extra_turns"], 1)
+        self.assertEqual(result["cases"]["small"]["candidate"]["median_extra_turns"], 3)
+        self.assertEqual(result["cases"]["small"]["baseline"]["median_calls"], 4)
+        self.assertEqual(result["cases"]["small"]["baseline"]["median_tracker_calls"], 2)
 
     def test_report_derives_twenty_uncached_tokens_from_synthetic_counts(self):
         record = self.record("base", "small", 1, 100, 20, 5)
@@ -679,8 +721,16 @@ class ComparisonTest(unittest.TestCase):
     def test_failed_candidate_grader_rejects_adoption(self):
         base, candidate = self.pair()
         candidate["records"][0]["graders"][0]["passed"] = False
+        candidate["records"][0]["outcome"] = "fail"
         result = run_evals.compare_results(base, candidate)
         self.assertEqual(result["decision"], "keep-baseline")
+
+    def test_offline_replay_records_are_not_comparable(self):
+        base, candidate = self.pair()
+        base["records"][0]["comparable"] = False
+        result = run_evals.compare_results(base, candidate)
+        self.assertEqual(result["decision"], "defer")
+        self.assertIn("offline replay", result["reason"])
 
     def test_quota_stop_across_revisions_yields_no_decision(self):
         base, candidate = self.pair()

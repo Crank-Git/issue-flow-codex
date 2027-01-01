@@ -884,9 +884,14 @@ def run_pm_case(case, run_number, args, run_dir):
     record = {"case": case["name"], "run": run_number, "suite": "pm", "revision": revision_id(),
               "tool_versions": tool_versions("not used"),
               "settings": run_settings(case, None, None), "graders": graders,
+              "grader_contract": [grader["type"] for grader in case["graders"]],
               "outcome": "pass" if passed else "error" if error else "fail", "error": error,
-              "duration_s": round(duration, 3), "usage": {"input": 0, "output": 0},
-              "tracker_calls": len(gh_log), "transport": "local fake gh", "sandbox": kept}
+              "duration_s": round(duration, 3),
+              "usage": {"input": None, "cached_input": None, "uncached_input": None,
+                        "output": None, "calls": None},
+              "tracker_calls": len(gh_log), "extra_turns": None,
+              "comparable": False, "comparison_note": "offline replay has no model token or turn evidence",
+              "transport": "local fake gh", "sandbox": kept}
     with open(os.path.join(run_dir, "record.json"), "w") as handle:
         json.dump(record, handle, indent=2)
     return record
@@ -962,7 +967,8 @@ def run_case(case, suite, run_number, args, run_dir):
         "revision": revision_id(), "tool_versions": tool_versions(args.codex_version),
         "settings": run_settings(case, model, effort),
         "worker_model": model, "worker_effort": effort, "dispatcher_model": DISPATCHER_MODEL,
-        "graders": graders, "outcome": outcome, "error": error,
+        "graders": graders, "grader_contract": [grader["type"] for grader in case["graders"]],
+        "outcome": outcome, "error": error,
         "duration_s": round(duration, 3),
         "usage": counts,
         "rollouts": [{key: row[key] for key in ("path", "id", "role", "model", "calls")} for row in rollouts],
@@ -1026,11 +1032,13 @@ def comparison_group(records):
     fields = ("input", "uncached_input", "output", "calls")
     return {"runs": len(records), **{f"median_{field}": median([r["usage"].get(field) for r in records
                 if isinstance(r.get("usage", {}).get(field), (int, float))]) for field in fields},
-            "median_uncached_plus_output": median([r["usage"]["uncached_input"] + r["usage"]["output"]
-                for r in records if isinstance(r.get("usage", {}).get("uncached_input"), (int, float))
-                and isinstance(r.get("usage", {}).get("output"), (int, float))]),
+            "median_uncached_plus_output": median([r["usage"]["uncached_input"] for r in records])
+                + median([r["usage"]["output"] for r in records]),
             "median_tracker_calls": median([r.get("tracker_calls") for r in records]),
-            "median_extra_turns": median([r.get("extra_turns") for r in records])}
+            "median_extra_turns": median([r.get("extra_turns") for r in records
+                                            if isinstance(r.get("extra_turns"), (int, float))]),
+            "extra_turns_evidence": "recorded" if all(isinstance(r.get("extra_turns"), (int, float))
+                                                        for r in records) else "unknown"}
 
 
 def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
@@ -1048,6 +1056,9 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
     left, right = baseline.get("records", []), candidate.get("records", [])
     if not left or not right or not all(isinstance(row, dict) for row in left + right):
         result["reason"] = "one revision has no run records"
+        return result
+    if any(row.get("comparable") is False for row in left + right):
+        result["reason"] = "offline replay lacks model evidence and is not comparable"
         return result
     versions = [row.get("tool_versions") for row in left + right]
     if any(not isinstance(version, dict)
@@ -1098,11 +1109,19 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
         if any(r.get("settings") != reference_settings for r in old + new):
             result["reason"] = f"case {name} settings do not match"
             return result
+        contract = old[0].get("grader_contract")
+        if (not isinstance(contract, list) or not contract or
+                any(not isinstance(item, str) or not item for item in contract) or
+                any(r.get("grader_contract") != contract for r in old + new)):
+            result["reason"] = f"case {name} grader contract is missing or inconsistent"
+            return result
         complete = all(isinstance(r.get("usage"), dict)
                        and all(isinstance(r["usage"].get(field), (int, float))
                                for field in ("input", "uncached_input", "output", "calls"))
-                       and isinstance(r.get("graders"), list) and r["graders"]
+                       and isinstance(r.get("graders"), list)
+                       and [g.get("type") for g in r["graders"] if isinstance(g, dict)] == contract
                        and all(isinstance(g, dict) and isinstance(g.get("passed"), bool) for g in r["graders"])
+                       and r.get("outcome") == ("pass" if all(g["passed"] for g in r["graders"]) else "fail")
                        and r.get("outcome") in ("pass", "fail") for r in old + new)
         if not complete:
             result["reason"] = f"case {name} has an error or incomplete usage or grader evidence"
@@ -1147,6 +1166,7 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
 
 
 def mean(values):
+    values = [value for value in values if isinstance(value, (int, float))]
     return round(sum(values) / len(values), 3) if values else None
 
 
@@ -1203,16 +1223,16 @@ def quota_samples(out, records):
     return [(used, resets) for _, used, resets in timed]
 
 
-def quota_exceeded(results, out, limit):
+def quota_exceeded(results, out, limit, prior_samples=()):
     """Return a reason to stop before the next run, or None.
 
     The share counts the samples of the runs of this invocation only (FR-18, FR-19). Without
     a sample after the first run the share is unknown, so the runner stops instead of
     running without a limit.
     """
-    if limit is None or not results["records"]:
+    if limit is None or (not results["records"] and not prior_samples):
         return None
-    samples = quota_samples(out, results["records"])
+    samples = list(prior_samples) + quota_samples(out, results["records"])
     if not samples:
         return ("no quota samples in the rollouts of the earlier runs; "
                 "start again with --max-quota-percent off to run without a limit")
@@ -1254,6 +1274,7 @@ def main(argv=None):
                         help="Codex version used for every run in this comparison")
     parser.add_argument("--max-quota-percent", type=quota_limit, default=3.0, metavar="P|off",
                         help="stop before a new run when this invocation used P%% of the weekly quota (default 3)")
+    parser.add_argument("--quota-ledger", help="reuse and update a JSON quota ledger across invocations")
     parser.add_argument("--keep", action="store_true", help="keep each sandbox for inspection")
     parser.add_argument("--evals-dir", default=os.path.join(ROOT, "evals"), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -1275,9 +1296,14 @@ def main(argv=None):
     results = {"suite": args.suite, "worker_model": args.worker_model, "worker_effort": args.worker_effort,
                "dispatcher_model": DISPATCHER_MODEL, "started": stamp, "finished": None,
                "partial": False, "stop_reason": None, "quota_share": None, "records": []}
+    prior_samples = []
+    if args.quota_ledger and os.path.isfile(args.quota_ledger):
+        with open(args.quota_ledger, encoding="utf-8") as handle:
+            ledger = json.load(handle)
+        prior_samples = [(row[0], row[1]) for row in ledger.get("samples", [])]
     plan = [(case, k) for case in cases for k in range(1, (args.runs or case.get("runs", 1)) + 1)]
     for index, (case, run_number) in enumerate(plan):
-        reason = None if args.suite == "pm" else quota_exceeded(results, out, args.max_quota_percent)
+        reason = None if args.suite == "pm" else quota_exceeded(results, out, args.max_quota_percent, prior_samples)
         if reason:
             results.update(partial=True, stop_reason=reason)
             print(f"stopped: {reason}; {len(plan) - index} run(s) not started")
@@ -1289,6 +1315,8 @@ def main(argv=None):
             print(f"error: {error}", file=sys.stderr)
             return 2
         results["records"].append(record)
+        if args.quota_ledger:
+            write_json(args.quota_ledger, {"samples": prior_samples + quota_samples(out, results["records"])})
         write_json(os.path.join(out, "results.json"), results)
         print(summary_line(record), flush=True)
 

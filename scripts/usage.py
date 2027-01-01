@@ -216,11 +216,6 @@ def sum_counts(rows):
     return {field: sum(row[field] for row in rows) for field in COUNT_FIELDS}
 
 
-def uncached_input(row):
-    """Return input tokens that the account did not cache."""
-    return max(0, row["input"] - row["cached_input"])
-
-
 def build_report(rollouts, since=None):
     """Return the usage report for `rollouts`.
 
@@ -233,7 +228,8 @@ def build_report(rollouts, since=None):
     """
     ordered = sorted(rollouts, key=lambda r: (r["role"] != "root", str(r["agent_path"]), str(r["id"])))
     threads = [{"role": r["role"], "agent_path": r["agent_path"], "id": r["id"], "model": r["model"],
-                **{field: r[field] for field in COUNT_FIELDS}, "uncached_input": uncached_input(r)} for r in ordered]
+                **{field: r[field] for field in COUNT_FIELDS},
+                "uncached_input": max(0, r["input"] - r["cached_input"])} for r in ordered]
     groups = collections.OrderedDict()
     for thread in threads:
         groups.setdefault(thread["role"], []).append(thread)

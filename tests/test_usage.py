@@ -65,9 +65,6 @@ class QuotaShareTest(unittest.TestCase):
 
 
 class ReadTest(unittest.TestCase):
-    def test_uncached_input_subtracts_cached_tokens(self):
-        self.assertEqual(usage.uncached_input({"input": 100, "cached_input": 80}), 20)
-
     def test_json_last_token_count_totals(self):
         rollout = usage.read_rollout(ROOT_FILE)
         self.assertEqual(

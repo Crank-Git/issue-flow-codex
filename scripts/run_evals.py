@@ -18,7 +18,6 @@ The record format and the summary are in evals/README.md.
 
 import argparse
 import datetime
-import hashlib
 import fnmatch
 import glob
 import json
@@ -881,9 +880,7 @@ def run_pm_case(case, run_number, args, run_dir):
     if not args.keep:
         shutil.rmtree(sandbox, ignore_errors=True)
     passed = not error and all(grade["passed"] for grade in graders)
-    record = {"case": case["name"], "run": run_number, "suite": "pm", "revision": revision_id(),
-              "tool_versions": tool_versions("not used"),
-              "settings": run_settings(case, None, None), "graders": graders,
+    record = {"case": case["name"], "run": run_number, "suite": "pm", "graders": graders,
               "outcome": "pass" if passed else "error" if error else "fail", "error": error,
               "duration_s": round(duration, 3), "usage": {"input": 0, "output": 0},
               "tracker_calls": len(gh_log), "transport": "local fake gh", "sandbox": kept}
@@ -955,18 +952,13 @@ def run_case(case, suite, run_number, args, run_dir):
         kept = None
 
     outcome = "error" if error else "pass" if all(g["passed"] for g in graders) else "fail"
-    counts = usage.sum_counts(rollouts)
-    counts["uncached_input"] = max(0, counts["input"] - counts["cached_input"])
     record = {
         "case": case["name"], "run": run_number, "suite": suite,
-        "revision": revision_id(), "tool_versions": tool_versions(args.codex_version),
-        "settings": run_settings(case, model, effort),
         "worker_model": model, "worker_effort": effort, "dispatcher_model": DISPATCHER_MODEL,
         "graders": graders, "outcome": outcome, "error": error,
         "duration_s": round(duration, 3),
-        "usage": counts,
+        "usage": usage.sum_counts(rollouts),
         "rollouts": [{key: row[key] for key in ("path", "id", "role", "model", "calls")} for row in rollouts],
-        "tracker_calls": len(ctx["gh_log"]),
         "last_message": message,
         "sandbox": kept,
     }
@@ -976,174 +968,6 @@ def run_case(case, suite, run_number, args, run_dir):
 
 
 # ---------------------------------------------------------------- summary
-
-
-def revision_id():
-    """Return the commit that supplied the eval runner."""
-    result = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True)
-    return result.stdout.strip() if result.returncode == 0 else "unknown"
-
-
-def run_settings(case, model, effort):
-    """Return settings that must match before the runner compares revisions."""
-    digest = hashlib.sha256()
-    for root, directories, files in os.walk(case["dir"]):
-        directories.sort()
-        for name in sorted(files):
-            path = os.path.join(root, name)
-            digest.update(os.path.relpath(path, case["dir"]).encode())
-            digest.update(b"\0")
-            with open(path, "rb") as handle:
-                digest.update(handle.read())
-            digest.update(b"\0")
-    return {"model": model or DISPATCHER_MODEL, "effort": effort or "role-default", "rtk": "disabled",
-            "permission_profile": "issue_flow", "fixture": digest.hexdigest(), "fake_forge": "fakegh"}
-
-
-def tool_versions(codex_version):
-    """Return the external and local tool versions for one eval run."""
-    fake_gh = os.path.join(ROOT, "evals", "fakegh", "gh")
-    with open(fake_gh, "rb") as handle:
-        fake_gh_version = hashlib.sha256(handle.read()).hexdigest()
-    python_version = ".".join(map(str, sys.version_info[:3]))
-    return {"codex": codex_version, "python": python_version, "fake_gh": fake_gh_version}
-
-
-def median(values):
-    """Return the median of numeric values, or None when the values are incomplete."""
-    values = [value for value in values if isinstance(value, (int, float))]
-    if not values:
-        return None
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    if len(ordered) % 2:
-        return ordered[middle]
-    return (ordered[middle - 1] + ordered[middle]) / 2
-
-
-def comparison_group(records):
-    """Return medians for one case's complete run records."""
-    fields = ("input", "uncached_input", "output", "calls")
-    return {"runs": len(records), **{f"median_{field}": median([r["usage"].get(field) for r in records
-                if isinstance(r.get("usage", {}).get(field), (int, float))]) for field in fields},
-            "median_uncached_plus_output": median([r["usage"]["uncached_input"] + r["usage"]["output"]
-                for r in records if isinstance(r.get("usage", {}).get("uncached_input"), (int, float))
-                and isinstance(r.get("usage", {}).get("output"), (int, float))]),
-            "median_tracker_calls": median([r.get("tracker_calls") for r in records]),
-            "median_extra_turns": median([r.get("extra_turns") for r in records])}
-
-
-def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
-    """Compare saved runs and defer the decision when identity evidence is incomplete.
-
-    Each record requires revision, case and suite identities. Settings require model,
-    effort, RTK state, permission profile, fixture and fake forge identities.
-    Tool versions require Codex, Python and fake forge identities.
-    """
-    result = {"decision": "defer", "reason": None, "cases": {}, "baseline_revision": None,
-              "candidate_revision": None, "input_reduction": None, "quota_share": None}
-    if quota_stopped or baseline.get("partial") or candidate.get("partial"):
-        result["reason"] = "quota stop or partial run leaves incomplete evidence"
-        return result
-    left, right = baseline.get("records", []), candidate.get("records", [])
-    if not left or not right or not all(isinstance(row, dict) for row in left + right):
-        result["reason"] = "one revision has no run records"
-        return result
-    versions = [row.get("tool_versions") for row in left + right]
-    if any(not isinstance(version, dict)
-           or not {"codex", "python", "fake_gh"}.issubset(version)
-           or any(not isinstance(value, str) or not value.strip() or value.strip() == "unknown"
-                  for value in version.values())
-           for version in versions):
-        result["reason"] = "tool version evidence is missing"
-        return result
-    if any(version != versions[0] for version in versions[1:]):
-        result["reason"] = "tool versions do not match across revisions"
-        return result
-    if any(not isinstance(row.get(field), str) or not row[field].strip() or row[field].strip() == "unknown"
-           for row in left + right for field in ("revision", "case", "suite")):
-        result["reason"] = "revision, case or suite identity is missing"
-        return result
-    if any(row["suite"] not in SUITES or row["suite"] != left[0]["suite"] for row in left + right):
-        result["reason"] = "selected suites do not match"
-        return result
-    revisions = {r.get("revision") for r in left}, {r.get("revision") for r in right}
-    if any(len(values) != 1 for values in revisions):
-        result["reason"] = "revision identity is missing or inconsistent"
-        return result
-    result["baseline_revision"], result["candidate_revision"] = next(iter(revisions[0])), next(iter(revisions[1]))
-    if result["baseline_revision"] == result["candidate_revision"]:
-        result["reason"] = "baseline and candidate revisions are the same"
-        return result
-    case_names = {r.get("case") for r in left}
-    if case_names != {r.get("case") for r in right}:
-        result["reason"] = "selected cases do not match"
-        return result
-    totals = {"baseline_input": 0, "candidate_input": 0, "baseline_uncached_plus_output": 0,
-              "candidate_uncached_plus_output": 0}
-    for name in sorted(case_names):
-        old = [r for r in left if r.get("case") == name]
-        new = [r for r in right if r.get("case") == name]
-        if len(old) != 3 or len(new) != 3 or {r.get("run") for r in old} != {1, 2, 3} \
-                or {r.get("run") for r in new} != {1, 2, 3}:
-            result["reason"] = f"case {name} does not have three complete runs per revision"
-            return result
-        reference_settings = old[0].get("settings")
-        settings_fields = ("model", "effort", "rtk", "permission_profile", "fixture", "fake_forge")
-        if not isinstance(reference_settings, dict) or any(
-                not isinstance(reference_settings.get(field), str) or not reference_settings[field].strip()
-                or reference_settings[field].strip() == "unknown" for field in settings_fields):
-            result["reason"] = f"case {name} settings evidence is missing"
-            return result
-        if any(r.get("settings") != reference_settings for r in old + new):
-            result["reason"] = f"case {name} settings do not match"
-            return result
-        complete = all(isinstance(r.get("usage"), dict)
-                       and all(isinstance(r["usage"].get(field), (int, float))
-                               for field in ("input", "uncached_input", "output", "calls"))
-                       and isinstance(r.get("graders"), list) and r["graders"]
-                       and all(isinstance(g, dict) and isinstance(g.get("passed"), bool) for g in r["graders"])
-                       and r.get("outcome") in ("pass", "fail") for r in old + new)
-        if not complete:
-            result["reason"] = f"case {name} has an error or incomplete usage or grader evidence"
-            return result
-        if any(not all(g.get("passed") is True for g in r["graders"]) for r in old):
-            result["reason"] = f"baseline case {name} fails a required grader; fix it before comparison"
-            return result
-        old_summary, new_summary = comparison_group(old), comparison_group(new)
-        if any(old_summary[f"median_{field}"] is None or new_summary[f"median_{field}"] is None
-               for field in ("input", "uncached_input", "output", "calls")):
-            result["reason"] = f"case {name} has missing usage values"
-            return result
-        result["cases"][name] = {"baseline": old_summary, "candidate": new_summary,
-                                 "candidate_graders_pass": all(all(g.get("passed") is True for g in r["graders"])
-                                                                for r in new)}
-        totals["baseline_input"] += old_summary["median_input"]
-        totals["candidate_input"] += new_summary["median_input"]
-        totals["baseline_uncached_plus_output"] += old_summary["median_uncached_plus_output"]
-        totals["candidate_uncached_plus_output"] += new_summary["median_uncached_plus_output"]
-    result.update(totals)
-    if totals["baseline_input"] <= 0:
-        result["reason"] = "baseline input is zero or unavailable"
-        return result
-    reduction = (totals["baseline_input"] - totals["candidate_input"]) / totals["baseline_input"]
-    result["input_reduction"] = round(reduction, 4)
-    old_quota, new_quota = baseline.get("quota_share"), candidate.get("quota_share")
-    has_quota = all(isinstance(value, (int, float)) for value in (old_quota, new_quota))
-    result["quota_share"] = old_quota + new_quota if has_quota else None
-    if result["quota_share"] is None:
-        result["reason"] = "quota evidence is missing"
-    elif result["quota_share"] >= quota_limit:
-        result["reason"] = f"combined revision quota share reaches the {quota_limit:g}% limit"
-    elif any(not row["candidate_graders_pass"] for row in result["cases"].values()):
-        result["decision"], result["reason"] = "keep-baseline", "candidate fails a required grader"
-    elif reduction < 0.10:
-        result["decision"], result["reason"] = "keep-baseline", "median input falls by less than 10%"
-    elif totals["candidate_uncached_plus_output"] > totals["baseline_uncached_plus_output"]:
-        result["decision"], result["reason"] = "keep-baseline", "uncached input plus output increases"
-    else:
-        result["decision"], result["reason"] = "adopt", "quality and token limits pass"
-    return result
 
 
 def mean(values):
@@ -1250,8 +1074,6 @@ def main(argv=None):
     parser.add_argument("--out", help="the results directory (default evals/results/<UTC time>)")
     parser.add_argument("--worker-model", help="model of the role that the suite spawns; set in the isolated role copy")
     parser.add_argument("--worker-effort", choices=EFFORTS, help="model_reasoning_effort of that role copy")
-    parser.add_argument("--codex-version", default=os.environ.get("IFE_CODEX_VERSION"),
-                        help="Codex version used for every run in this comparison")
     parser.add_argument("--max-quota-percent", type=quota_limit, default=3.0, metavar="P|off",
                         help="stop before a new run when this invocation used P%% of the weekly quota (default 3)")
     parser.add_argument("--keep", action="store_true", help="keep each sandbox for inspection")
@@ -1274,7 +1096,7 @@ def main(argv=None):
     os.makedirs(out, exist_ok=True)
     results = {"suite": args.suite, "worker_model": args.worker_model, "worker_effort": args.worker_effort,
                "dispatcher_model": DISPATCHER_MODEL, "started": stamp, "finished": None,
-               "partial": False, "stop_reason": None, "quota_share": None, "records": []}
+               "partial": False, "stop_reason": None, "records": []}
     plan = [(case, k) for case in cases for k in range(1, (args.runs or case.get("runs", 1)) + 1)]
     for index, (case, run_number) in enumerate(plan):
         reason = None if args.suite == "pm" else quota_exceeded(results, out, args.max_quota_percent)
@@ -1293,8 +1115,6 @@ def main(argv=None):
         print(summary_line(record), flush=True)
 
     results["finished"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    samples = quota_samples(out, results["records"])
-    results["quota_share"] = usage.quota_share(samples)
     write_json(os.path.join(out, "results.json"), results)
     summary = {**summarize(results["records"]), "partial": results["partial"],
                "stop_reason": results["stop_reason"]}

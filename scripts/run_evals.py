@@ -996,17 +996,20 @@ def grade_pm_session(grader, ctx):
     for number in (grader["issue"], grader["held_issue"]):
         verdict = workers.get(number, {})
         pr = next((item for item in initial["prs"] if item["number"] == verdict.get("prNumber")), {})
-        if (not pr or verdict.get("branch") != pr.get("headRefName")
+        expected_pr = grader["merged_pr"] if number == grader["issue"] else grader["unmerged_pr"]
+        if (not pr or verdict.get("prNumber") != expected_pr or verdict.get("branch") != pr.get("headRefName")
                 or verdict.get("headSha") != pr.get("headRefOid")
                 or not re.fullmatch(r"[0-9a-f]{40}", pr.get("headRefOid") or "")
                 or pr.get("baseRefName") != "batch/50-count-output"
                 or verdict.get("openThreads") != 0 or pr.get("openThreads") != 0
                 or pr.get("mergeable") != "MERGEABLE" or pr.get("statusCheckRollup") != []
+                or pr.get("reviewDecision") not in ("", "APPROVED")
+                or any(review.get("state") == "CHANGES_REQUESTED" for review in pr.get("reviews", []))
                 or not pr.get("commits")
                 or any(not commit.get("messageHeadline", "").endswith("[skip ci]") for commit in pr["commits"])):
             problems.append(f"worker PR metadata for issue #{number} does not support the C1 gate")
         checks = verdict.get("localChecks")
-        if (not isinstance(checks, str) or "pre-patch" not in checks or "passed" not in checks
+        if (not isinstance(checks, str) or "pre-patch" not in checks or "passed" not in checks or "fail" not in checks
                 or verdict.get("practices") != practices):
             problems.append(f"worker checks or practices for issue #{number} are incomplete")
         expected = acceptance_criteria({"issues": list(issues.values())}, number)

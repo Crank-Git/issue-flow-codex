@@ -254,10 +254,10 @@ class TrustedTextTest(unittest.TestCase):
 
     def test_guard_denies_direct_body_reads_from_a_codex_pretooluse_payload(self):
         guard = load(GUARD_PATH, "guard_tracker_read_payload")
-        source, output = io.StringIO(json.dumps({
-            "tool_name": "Bash", "cwd": str(ROOT),
-            "tool_input": {"command": "gh issue view 9 --json number,body"},
-        })), io.StringIO()
+        payload = json.loads((ROOT / "tests" / "fixtures" / "hooks" / "pre_tool_use_bash.json").read_text())
+        payload["cwd"] = str(ROOT)
+        payload["tool_input"]["command"] = "gh issue view 9 --json number,body"
+        source, output = io.StringIO(json.dumps(payload)), io.StringIO()
         with contextlib.redirect_stdout(output), patch.object(guard.sys, "stdin", source):
             guard.main()
 
@@ -283,6 +283,8 @@ class TrustedTextTest(unittest.TestCase):
 
         self.assertIsNotNone(guard.find_read("gh api repos/o/r/issues/3"))
         self.assertIsNone(guard.find_read("gh api repos/o/r/issues/3 --jq '.number, .state'"))
+        self.assertIsNotNone(guard.find_read("tea api /repos/o/r/issues/3"))
+        self.assertIsNone(guard.find_read("tea api /repos/o/r/issues/3 | jq '.number, .state'"))
 
     def test_guard_exits_zero_for_an_unexpected_payload(self):
         result = subprocess.run([sys.executable, str(GUARD_PATH)], input="{}", text=True,

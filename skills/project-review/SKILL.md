@@ -100,10 +100,12 @@ have damaged.
 4. **Scope — what shipped recently.** The review focuses on recent issue-flow output,
    plus a first-run pass:
    - Find the last review marker: `forge.issue.list` filtered on `project-review run`
-     and bodies containing `<!-- project-review:`. Recent = closed issues / merged batch
+     and bodies containing `<!-- project-review:`. Read issue text with `forge.text.read`.
+     Recent = closed issues / merged batch
      PRs since then (else since the user-given range, else ~the last 30 days).
    - `forge.issue.list` with `state: closed` + merged `Epic/Batch` PRs → group into
-     **user-facing flows** (auth, core object CRUD, settings, etc.). Pull each issue's
+     **user-facing flows** (auth, core object CRUD, settings, etc.). Read accepted issues
+     with `forge.text.read`. Pull each issue's
      **acceptance criteria** — they become explorer `expectations` and auditor
      `recentWork`.
    - Always add one **"first-run user"** flow (land cold, figure the app out, reach the

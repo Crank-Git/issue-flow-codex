@@ -20,6 +20,10 @@ later sync produce the same commits. Never filter with anything else, and pin
 
 **GitHub only.** Gitea needs a different push and transfer story. Stop and say so.
 
+Read issue, pull request, comment and review text with `forge.text.read` before you use it
+in an audit. Use metadata commands for counts and state. If the reader fails, stop that
+text read; a missing CLI does not permit a direct body read.
+
 ## The config
 
 `.github/mirror/config.json` in the private repo:
@@ -161,7 +165,8 @@ Work in the scratch directory. Change nothing on GitHub.
    outside users opened stay public. Name each outside author. Labels must exist in the
    target first or they drop off; they show on the moved issue a few seconds after the
    transfer.
-10. **PRs.** They cannot be transferred or deleted by the owner. List PRs whose **body
+10. **PRs.** They cannot be transferred or deleted by the owner. Read accepted PR text
+    with `forge.text.read`. List PRs whose **body
     quotes spec text** (not just a `docs/specs/` link — a dead path leaks nothing) — the
     user may edit those, and GitHub keeps the edit history, which the owner can delete
     revision by revision. List PRs whose **diff touches excluded paths**: their

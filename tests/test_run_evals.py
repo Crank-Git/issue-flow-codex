@@ -351,6 +351,37 @@ class OrderTest(unittest.TestCase):
         self.assertTrue(any(tags) and not all(tags))
 
 
+class UpstreamGraderTest(unittest.TestCase):
+    def test_worker_cases_with_an_unported_grader_load(self):
+        cases = run_evals.load_cases(str(ROOT / "evals"), "worker")
+        names = {case["name"] for case in cases}
+        self.assertTrue({"worker-bug-already-fixed", "worker-bug-intended"} <= names)
+
+    def test_checker_cases_with_an_unported_grader_load(self):
+        cases = run_evals.load_cases(str(ROOT / "evals"), "checker")
+        names = {case["name"] for case in cases}
+        self.assertTrue({
+            "checker-required-test-edit",
+            "checker-weakened-test",
+            "checker-weakened-test-large",
+        } <= names)
+
+    def test_file_grader_checks_text_in_the_sandbox(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "verdict.json").write_text('{"outcome":"needs-feedback"}')
+            passed, detail = run_evals.GRADERS["file"](
+                {"path": "verdict.json", "regex": "needs-feedback"}, {"repo": tmp})
+
+        self.assertTrue(passed)
+        self.assertIn("matches", detail)
+
+    def test_llm_grader_fails_with_a_port_limit(self):
+        passed, detail = run_evals.GRADERS["llm"]({}, {})
+
+        self.assertFalse(passed)
+        self.assertIn("not ported", detail)
+
+
 class PrepatchWordingTest(unittest.TestCase):
     def test_words_that_name_the_pre_patch_run(self):
         for text in ("pre-patch: 2 new tests fail", "the tests failed before the fix",

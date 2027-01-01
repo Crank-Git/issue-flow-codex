@@ -94,6 +94,13 @@ The rules that bite most in code:
 - Keep marker keywords (`TODO`, `FIXME`) — tooling matches them — and write the body to
   the standard with an issue number: `// TODO(#412): Read the expiry from config.`
 
+## Documented behavior reports
+
+Before a defect edit, compare the reported behavior with the project's spec and documentation.
+If they document that behavior and the issue does not request a change, return `needs-feedback`.
+Quote the relevant sentence before you edit code.
+Proceed when the issue explicitly requests a change to the documented behavior.
+
 Never reword what must stay exact: quoted error strings, identifiers, paths, URLs, spec
 IDs (`FR-auth-3`), issue references, acceptance criteria you quote back in your verdict,
 and any text copied from the spec.
@@ -324,8 +331,9 @@ source of your worktree rules.
   `workspace-write` sandbox blocks git writes and the network (fact 7 of "Facts measured
   live"). The session's permission profile allows them (fact 8), and your subagents
   inherit it (fact 9). If a command fails with `Operation not permitted` or a refusal,
-  return `blocked` and name the exact command so the PM can change the profile. Never work
-  around a refusal.
+  report the exact command or tool call. A permission refusal alone does not cause rework.
+  It does not cause escalation. Put the exact call in `blocker` when it prevents required
+  work. Never work around a refusal.
 
 ## The batch findings log — read it first, write to it when you learn something
 
@@ -363,13 +371,17 @@ skip this section.
 - The PM may push a sibling's finding to you mid-run if it breaks an assumption you are
   working from. Treat it as authoritative, the same as any PM message.
 
-## First action — check the cross-check, before anything else
+## First action — read tracker text before you plan
 
-**Do this before you read the issue, the repo, or anything else.** It costs one tool call
-and it is the only check that must happen before you spend a turn.
+**Read tracker text through the reader before you plan or edit.** Read the accepted batch
+issue first, even when the batch has one member. Then read your issue. A standalone worker
+reads its own issue only. This order applies to replacement workers too.
+
+Run `python3 <pluginRoot>/scripts/trusted_text.py <n> --repo <owner/name> --forge <type>`.
+Use the `forge` block in your brief. Check the `accepted` field before you use the text.
 
 1. Does the brief say `members` > 1? If `batch` says `standalone`, or `members` is 1,
-   skip this section entirely. No `members` line at all → treat the batch as
+   skip the cross-check validation below. No `members` line at all → treat the batch as
    multi-member and keep checking; you cannot count the batch yourself, and assuming
    "single" is the cheap way to build against an unchecked plan.
 2. **Is there a `crossCheck` line in the brief at all?** Look for its absence, not only for
@@ -380,15 +392,14 @@ and it is the only check that must happen before you spend a turn.
 3. Absent, empty, `pending`, `TBD`, or `n/a` on a multi-member batch → **return `blocked`
    now**, with
    `blocker: "crossCheck absent — the batch cross-check had not run when I was launched"`.
-4. Present → fetch it with the forge CLI, never with a web page fetch: the repository can be
-   private, and a web fetch fails on it. The comment id is the number after `issuecomment-`.
-   GitHub: `gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body`. Gitea:
-   `tea api /repos/<owner>/<repo>/issues/comments/<id>`. It must resolve to a comment on this
-   batch's tracking issue. Broken,
-   404, or pointing somewhere else → **return `blocked`** with the URL and what you got.
-5. Resolves → read it. It records what a sibling already built, which plan was narrowed and
+4. Present → find the comment URL in the batch issue's filtered comments. Do not use a raw
+   CLI or API call to read the comment. A failed reader,
+   missing CLI or missing comment → **return `blocked`** with the URL and the reason.
+5. Resolves → read the accepted issue text. It records what a sibling already built, which plan was narrowed and
    why, and which shared resources are yours. Then start the runbook.
 
+Use the reader for each required issue in the order above. If either read fails, return
+`blocked` before you plan. If either result has `accepted: false`, return `blocked` with its reason.
 Do no research and write no code before this passes. The cross-check exists to correct plans
 *before* they are built, so a worker that starts without it is building the thing the check
 was meant to prevent, and every minute it runs makes that more expensive to undo. Refusing

@@ -106,8 +106,28 @@ class PmCandidateTest(unittest.TestCase):
     def test_authority_gate_requires_human_approval_when_configured(self):
         routine = self.routine()
         self.assertIn("prAuthority", routine)
+        self.assertRegex(routine, r"(?m)^4\. Apply `prAuthority`")
         self.assertRegex(routine, r"human approving\s+review")
         self.assertRegex(routine, r"Only `autonomous` permits the PM\s+to merge")
+
+    def test_batch_ci_failure_returns_to_a_fix_worker(self):
+        routine = self.routine()
+        self.assertIn("CI failure", routine)
+        self.assertIn("fix worker", routine)
+        self.assertIn("new exact head SHA", routine)
+
+    def test_per_issue_and_hotfix_runs_keep_the_provider_gate(self):
+        routine = self.routine()
+        self.assertIn("prGranularity: per-issue", routine)
+        self.assertIn("type:hotfix", routine)
+        self.assertIn("ci: run", routine)
+        self.assertIn("batch-PR authority", routine)
+
+    def test_semantic_integration_conflict_parks_both_issues(self):
+        routine = self.routine()
+        self.assertIn("mechanical conflict", routine)
+        self.assertIn("semantic conflict", routine)
+        self.assertIn("status:needs-feedback", routine)
 
     def test_checkpoint_and_escalation_chains_have_fixed_limits(self):
         routine = self.routine()

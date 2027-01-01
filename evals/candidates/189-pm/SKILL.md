@@ -77,6 +77,11 @@ other prose drift in files the change already touches.
 
 ### Stage B — Form a batch and schedule work
 
+If `prGranularity: per-issue`, send each ready issue to its own worker on a branch from
+`dev`, with `ci: run`. Skip the batch cross-check and C2. Keep its criteria, authority and
+provider CI gates. A `type:hotfix` or urgent high-priority issue also runs alone with
+`ci: run`; its PR uses the batch-PR authority rule.
+
 1. **Choose ready work.** Prefer members of a live batch. Keep dependency chains together
    and launch each consumer after its producer sub-merges. `concurrency` limits worker
    issues. The Codex thread cap includes the PM thread. Check `list_agents` before every
@@ -142,7 +147,7 @@ practices and review threads. A PR comment or bot finding goes to the live worke
    resolved.
 3. Confirm the PR targets the batch integration branch. A batch member PR is a draft.
    Every commit message ends with `[skip ci]`. Do not trigger provider CI for a member PR.
-   4. Apply `prAuthority`. Under `review-all` or `propose-only`, request a human approving review,
+4. Apply `prAuthority`. Under `review-all` or `propose-only`, request a human approving review,
    set `status:awaiting-review` and comment on the status issue. Do other work while
    approval is pending. Under `batch-review` or `autonomous`, the PM may sub-merge. Branch
    protection always applies.
@@ -176,21 +181,30 @@ checkpoint uses `worker_<n>_e1_c1` and the escalation role. A failed escalation 
 
 1. Confirm every member is batched or parked. Review the batch diff, member criteria,
    findings, status labels and unresolved questions. Complete the full batch suite.
-2. After the last member sub-merge, push one subject-only CI trigger commit with no body
+2. Compare the integration branch with the target branch. Resolve a mechanical conflict.
+   Park both issues with `status:needs-feedback` on a semantic conflict. Do not guess.
+3. After the last member sub-merge, push one subject-only CI trigger commit with no body
    to the integration branch. Its message must not contain `[skip ci]`. Record that commit's
-   exact head SHA. Open or update the batch PR after that push.
-3. Run the CI watcher for the exact head SHA. Treat missing, pending, timed-out, errored
+   exact head SHA. Open or update a batch PR to `dev`, or to the default branch under the
+   trunk model. Do not push feature work directly to `dev` or live.
+4. Run the CI watcher for the exact head SHA. Treat missing, pending, timed-out, errored
    or non-executed CI as unknown. Resolve the cause or run the approved local gate. Never
    describe a local result as provider CI.
-4. If a later push changes the integration head, make a new trigger and watcher for the
+   A real CI failure goes to a fix worker on the integration branch. After that fix merges,
+   trigger and watch CI again at the new exact head SHA.
+5. If a later push changes the integration head, make a new trigger and watcher for the
    new exact head SHA. Never merge on a green result for an earlier SHA.
-5. Resolve all PR threads. Under `batch-review`, `review-all` or `propose-only`, request
+6. Resolve all PR threads. Under `batch-review`, `review-all` or `propose-only`, request
    human approval, set the tracking issue to `status:awaiting-review` and comment on the
    status issue. Do other work while approval is pending. Only `autonomous` permits the PM
    to merge without human approval. Branch protection wins.
-6. Merge only after the exact-SHA CI gate, authority gate and all other checks pass. Close
+7. Merge only after the exact-SHA CI gate, authority gate and all other checks pass. Close
    member and tracking issues. Verify the merge message does not suppress follow-up CI.
    Remove merged worktrees and save the next action.
+
+For a standalone, hotfix or per-issue PR, use the criteria checker and CI watcher on the
+PR's exact head SHA. Apply the batch-PR authority rule. Merge only after all gates pass.
+Close its issue and remove its merged worktree.
 
 ### After a compaction
 

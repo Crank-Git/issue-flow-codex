@@ -32,9 +32,12 @@ def unattended():
 
 def api_merge(words, forge):
     """Return whether an API command names a pull-request merge endpoint."""
-    if forge not in {"gh", "tea"} or len(words) < 3 or words[1] != "api":
+    if forge not in {"gh", "tea"}:
         return False
-    endpoint = next((word for word in words[2:] if "/" in word and
+    api_at = next((index for index, word in enumerate(words[1:], start=1) if word == "api"), None)
+    if api_at is None:
+        return False
+    endpoint = next((word for word in words[api_at + 1:] if "/" in word and
                      not word.startswith("-")), "")
     endpoint = endpoint.split("?", 1)[0].strip("/")
     endpoint = re.sub(r"^https?://[^/]+/", "", endpoint)

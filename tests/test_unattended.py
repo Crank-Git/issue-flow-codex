@@ -88,6 +88,7 @@ class MergeGuardTest(unittest.TestCase):
 
     def test_denies_an_api_merge_on_either_forge(self):
         for command in ("gh api repos/a/b/pulls/52/merge -X PUT",
+                        "gh --repo a/b api repos/a/b/pulls/52/merge -X PUT",
                         "tea api -X POST /repos/a/b/pulls/52/merge"):
             with self.subTest(command=command):
                 self.assertIn("merge", self.decision(command))

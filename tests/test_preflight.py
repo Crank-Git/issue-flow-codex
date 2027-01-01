@@ -107,6 +107,12 @@ class PreflightTest(unittest.TestCase):
             f"issue-flow preflight: ran {self.installed()}",
             "issue-flow preflight: source=startup"])
 
+    def test_stops_an_unattended_run_without_a_project_config(self):
+        plain = os.path.join(self.base, "unconfigured")
+        subprocess.run(["git", "init", "-q", "-b", "main", plain], check=True)
+        out = self.run_hook(dict(PAYLOAD, cwd=plain), plain, {"ISSUE_FLOW_UNATTENDED": "1"})
+        self.assertIn("- unattended: STOP (no committed .issue-flow.json)", out)
+
     def test_prints_the_ran_line_in_a_directory_that_is_not_a_repository(self):
         not_repo = self.not_a_repo()
         out = self.run_hook(dict(PAYLOAD, cwd=not_repo), not_repo)

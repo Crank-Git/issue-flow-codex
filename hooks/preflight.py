@@ -334,7 +334,12 @@ def digest(cwd, source):
     if not config_path or not os.path.isfile(config_path):
         # A first run has no config yet. The `ran` line must still appear, or the PM
         # reads the silence as "hooks not trusted". No fetch and no forge call here.
-        return "\n".join(ran_lines(source) + ([TRUNCATED_LINE] if _truncated else []))
+        lines = ran_lines(source)
+        if os.environ.get("ISSUE_FLOW_UNATTENDED", "") not in {"", "0"}:
+            lines.append("- unattended: STOP (no committed .issue-flow.json)")
+        if _truncated:
+            lines.append(TRUNCATED_LINE)
+        return "\n".join(lines)
     try:
         with open(config_path, encoding="utf-8") as handle:
             config = json.load(handle)

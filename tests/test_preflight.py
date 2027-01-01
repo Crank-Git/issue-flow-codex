@@ -47,19 +47,22 @@ def make_project(base):
     git(repo, "config", "user.name", "test")
     with open(os.path.join(repo, "README.md"), "w", encoding="utf-8") as handle:
         handle.write("test\n")
+    write_config(repo, {"version": 1, "forge": {"type": "gitea"}})
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "init")
     git(repo, "remote", "add", "origin", remote)
     git(repo, "push", "-q", "origin", "main")
     git(repo, "push", "-q", "origin", "main:refs/heads/dev")
     git(repo, "push", "-q", "origin", "main:refs/heads/epic/42-auth")
-    write_config(repo, {"version": 1, "forge": {"type": "gitea"}})  # gitea keeps gh off the network
     return repo
 
 
 def write_config(repo, config):
     with open(os.path.join(repo, ".issue-flow.json"), "w", encoding="utf-8") as handle:
         json.dump(config, handle)
+    if os.path.isdir(os.path.join(repo, ".git")):
+        git(repo, "add", ".issue-flow.json")
+        git(repo, "commit", "-q", "-m", "save test config")
 
 
 class PreflightTest(unittest.TestCase):
@@ -166,6 +169,38 @@ class PreflightTest(unittest.TestCase):
         with open(os.path.join(self.project, ".issue-flow.codex.json"), "w", encoding="utf-8") as handle:
             json.dump({"pluginVersion": "0.0.1"}, handle)
         self.assertIn(f"plugin version: {installed}, project last ran 0.0.1", self.digest())
+
+    def test_reports_the_saved_unattended_approval_and_run_length(self):
+        write_config(self.project, {"version": 1, "forge": {"type": "gitea"},
+                                    "unattended": {"approved": True, "approvedBy": "operator",
+                                                   "runLength": {"mode": "batches", "value": 1}}})
+        out = self.run_hook(dict(PAYLOAD, cwd=self.project), self.project,
+                            {"ISSUE_FLOW_UNATTENDED": "1"})
+        self.assertIn("- unattended: approved by operator; runLength batches=1", out)
+
+    def test_stops_in_preflight_for_a_boolean_run_count(self):
+        write_config(self.project, {"version": 1, "forge": {"type": "gitea"},
+                                    "unattended": {"approved": True, "approvedBy": "operator",
+                                                   "runLength": {"mode": "batches", "value": True}}})
+        out = self.run_hook(dict(PAYLOAD, cwd=self.project), self.project,
+                            {"ISSUE_FLOW_UNATTENDED": "1"})
+        self.assertIn("- unattended: STOP (runLength value must be a positive integer)", out)
+
+    def test_ignores_an_uncommitted_approval(self):
+        with open(os.path.join(self.project, ".issue-flow.json"), "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "unattended": {"approved": True, "approvedBy": "operator",
+                                                      "runLength": {"mode": "batches", "value": 1}}}, handle)
+        out = self.run_hook(dict(PAYLOAD, cwd=self.project), self.project,
+                            {"ISSUE_FLOW_UNATTENDED": "1"})
+        self.assertIn("- unattended: STOP (no approved profile is saved)", out)
+
+    def test_disables_unattended_preflight_for_zero(self):
+        write_config(self.project, {"version": 1, "forge": {"type": "gitea"},
+                                    "unattended": {"approved": True, "approvedBy": "operator",
+                                                   "runLength": {"mode": "batches", "value": 1}}})
+        out = self.run_hook(dict(PAYLOAD, cwd=self.project), self.project,
+                            {"ISSUE_FLOW_UNATTENDED": "0"})
+        self.assertNotIn("- unattended:", out)
 
     def test_reads_the_branch_model_from_the_spec_front_matter(self):
         specs = os.path.join(self.project, "docs", "specs")
@@ -280,6 +315,10 @@ class HooksFileTest(unittest.TestCase):
     def test_registers_the_preflight_hook_on_session_start(self):
         self.assertEqual(self.registrations()[("SessionStart", None)],
                          ['python3 "$PLUGIN_ROOT/hooks/preflight.py"'])
+
+    def test_registers_the_unattended_merge_guard_for_bash(self):
+        self.assertIn('python3 "$PLUGIN_ROOT/hooks/guard-unattended-merge.py"',
+                      self.registrations()[("PreToolUse", "Bash$")])
 
     def test_registers_the_spawn_guard_on_spawn_agent(self):
         self.assertEqual(self.registrations()[("PreToolUse", "spawn_agent$")],

@@ -208,6 +208,46 @@ def version_line(root):
     )
 
 
+def unattended_line(config):
+    """Report saved approval only when the scheduler enables unattended work."""
+    setting = os.environ.get("ISSUE_FLOW_UNATTENDED", "")
+    if not setting or setting == "0":
+        return None
+    profile = config.get("unattended")
+    if not isinstance(profile, dict):
+        return "- unattended: STOP (no approved profile is saved)"
+    if profile.get("approved") is not True:
+        return "- unattended: STOP (operator approval is missing)"
+    approver = profile.get("approvedBy")
+    if not isinstance(approver, str) or not approver.strip():
+        return "- unattended: STOP (approvedBy is blank)"
+    run_length = profile.get("runLength")
+    if not isinstance(run_length, dict):
+        return "- unattended: STOP (runLength is missing)"
+    mode = run_length.get("mode")
+    if not isinstance(mode, str) or mode not in {"backlog", "open", "issues", "batches"}:
+        return "- unattended: STOP (runLength mode is invalid)"
+    if mode in {"issues", "batches"}:
+        value = run_length.get("value")
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            return "- unattended: STOP (runLength value must be a positive integer)"
+        limit = f"{mode}={value}"
+    else:
+        limit = mode
+    return f"- unattended: approved by {approver.strip()}; runLength {limit}"
+
+
+def committed_config(root):
+    """Return the committed project configuration, or an empty value on failure."""
+    try:
+        result = subprocess.run(["git", "show", "HEAD:.issue-flow.json"], cwd=root,
+                                capture_output=True, text=True, timeout=3)
+        config = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        config = None
+    return config if isinstance(config, dict) else {}
+
+
 def gh_json(root, args):
     out = run(["gh"] + args, root, timeout=FORGE_TIMEOUT)
     if out is None:
@@ -305,6 +345,13 @@ def digest(cwd, source):
 
     lines = ran_lines(source)
     lines.append("issue-flow preflight (mechanical facts, gathered by the SessionStart hook):")
+
+    unattended_enabled = bool(os.environ.get("ISSUE_FLOW_UNATTENDED", "") not in {"", "0"})
+    unattended = unattended_line(committed_config(root) if unattended_enabled else config)
+    if unattended:
+        lines.append(unattended)
+        if unattended.startswith("- unattended: STOP"):
+            return "\n".join(lines)
 
     drift = version_line(root)
     if drift:

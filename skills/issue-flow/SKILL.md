@@ -134,6 +134,26 @@ dev ◄────────────────────────�
 
 ---
 
+# Unattended run
+
+Start an unattended session with `/issue-flow unattended`. Before Phase 0, read the
+`- unattended:` line from the SessionStart digest.
+
+- No line or `STOP`: make no tracker or branch change. Report the reason with the word
+  `unattended`, then stop.
+- Approved: use the saved run configuration and profile run length. Ask no questions.
+  Record each question on the tracker when it occurs.
+- Leave every PR into dev or live open for review, regardless of `prAuthority`. A
+  numbered PR merge into an `epic/` or `batch/` branch is allowed only when the forge
+  confirms that base.
+- Apply `reviewWipLimit` at each open PR into dev. Count a batch when its PR is open and
+  its tracking issue has `status:awaiting-review`; count an issue when its PR opens.
+- Stop when the run length is reached. Finish work already in flight first. On a later
+  session, complete the remaining steps for a human merge once and do not merge it again.
+
+Only an attended session writes the profile. See
+[unattended runs](references/session-config.md#unattended-runs).
+
 # Phase 0 — Preflight (run once per session)
 
 **Run the four Codex checks first, in this order. Stop at the first one that fails, name
@@ -354,6 +374,7 @@ spent — run every step below yourself. The digest is an accelerator, never a d
    - `git worktree list` entries on `issue/` branches whose issue is **not** parked (`status:needs-feedback` / `status:blocked` — a parked tree was kept on purpose, for its batch gate or because it holds unpushed or uncommitted work; leave it and list it in the digest) → leftovers from a previous session's workers, which you cannot re-enter and no new worker can be placed into. Adopt the work from the **branch and its PR**, not the directory: create its new worktree with `worktree.py create --base <remote>/issue/<n>-<slug>` and spawn a worker there. Then run `worktree.py remove` on the orphan (exit 1 means it holds work that the remote does not: [worktrees.md](references/worktrees.md#teardown-is-still-the-pms-job)) and `git worktree prune`.
    - In-flight workers / open PRs (draft sub-PRs and open batch PRs) → resume at the right stage (sub-merge, batch gate, CI, integrate). A `worker launched: <task_name>` comment from an earlier session names a dead agent: never send a `followup_task` to it — re-spawn from the published branch and its PR.
    - Issues/tracking issues labeled **`status:awaiting-review`** → a previous session stopped holding a PR for a human. Re-check the PR: an approving review landed → resume at the merge it was waiting on; changes requested → route to a fix worker and re-request review; still waiting → carry it in the digest and leave it, don't re-request review on every session.
+   - For an unattended run, if a person already merged a held PR, verify its recorded base and finish its remaining tracker and run-count steps once. Do not issue a second merge.
    - Recently merged batch PRs whose deployment hasn't been confirmed → resume Stage D.
    - Tracking issues labeled **`status:deploy-failed`** → a deployment failed and its fix
      never landed. Check for the hotfix issue: open and unworked → schedule it; never

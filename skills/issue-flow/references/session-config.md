@@ -301,8 +301,8 @@ explicitly — recorded, like every other setting.
 
 | Mode | Meaning | Stop condition |
 |---|---|---|
-| `batches` | finish N batches | N batches merged (or terminally parked) |
-| `issues` | up to N issues (default 25) | N issues closed |
+| `batches` | finish N batches | Attended: N batches merged (or terminally parked). Unattended: N batch PRs into dev open with `status:awaiting-review`. |
+| `issues` | up to N issues (default 25) | Attended: N issues closed. Unattended: N issue PRs into dev open. |
 | `backlog` | until nothing is workable | Stage A finds no workable issue |
 | `open` | until the user stops it | user says stop, or budget spent |
 
@@ -310,6 +310,44 @@ Whatever the mode, the existing stop conditions still apply (nothing workable, b
 spent, user stop). Reaching the limit stops the loop cleanly with a final digest — it
 never abandons in-flight work: let running workers finish and gate their results first,
 then stop.
+
+## unattended runs
+
+The operator can approve an unattended run in an attended session. The PM writes this
+profile to the committed `.issue-flow.json` only after the operator asks and confirms the
+shown limits:
+
+```json
+"unattended": {
+  "approved": true,
+  "approvedBy": "<operator login>",
+  "runLength": { "mode": "batches", "value": 1 }
+}
+```
+
+`approvedBy` must contain a nonblank login. `runLength` uses `backlog`, `open`, `issues`
+or `batches`; the last two need a positive integer `value`. The unattended run reads the
+committed profile and never prompts or changes configuration. Codex settings stay in
+`.issue-flow.codex.json`.
+
+The scheduler enables the run with `ISSUE_FLOW_UNATTENDED=1`. Empty and `0` disable the
+guard; every other value enables it. The SessionStart digest reports the approver and run
+length or `STOP` with the reason. Without an approval line, the PM makes no tracker or
+branch change.
+
+The PM records each question on the tracker when it occurs. It leaves every PR into dev
+or live open for review, regardless of `prAuthority`. The merge guard permits only a
+numbered PR whose forge-confirmed base starts with `epic/` or `batch/`. It denies direct
+API merges and leaves a PR open when its base is unknown. The shell guard does not cover
+MCP calls, scripts, aliases or hidden shell commands; branch protection must require
+review on dev and live.
+
+Count an issue when its PR into dev opens. Count a batch when its PR into dev opens and
+its tracking issue has `status:awaiting-review`. Apply `reviewWipLimit` at each open PR
+into dev. Stop when the configured run length is reached, after finishing work already in
+flight. On a later session, check whether a person merged each open PR before starting
+new work. Complete the remaining merge steps once for a human merge; do not merge it
+again.
 
 ## deploy — how Stage D watches deployments
 

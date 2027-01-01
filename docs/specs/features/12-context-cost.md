@@ -2,8 +2,8 @@
 id: context-cost
 feature: Reduce the tokens per batch
 epic: "Epic 11: Reduce the tokens per batch"
-status: planned
-issues: []
+status: issued
+issues: [186, 187, 188, 189, 190]
 mockups: []
 ---
 

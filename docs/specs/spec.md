@@ -382,7 +382,7 @@ Secrets: the forge tokens live in the `gh` and `tea` credential stores. No file 
 
 ## Issue map
 
-Created by spec-to-issues on 2026-11-03 in `Crank-Git/issue-flow-codex`. Epics 7 to 9 created on 2026-11-21.
+Created by spec-to-issues on 2026-11-03 in `Crank-Git/issue-flow-codex`. Epics 7 to 9 created on 2026-11-21. Epics 10 and 11 created on 2027-01-01.
 
 | Epic | Epic issue | Sub-issues |
 |---|---|---|
@@ -396,6 +396,8 @@ Created by spec-to-issues on 2026-11-03 in `Crank-Git/issue-flow-codex`. Epics 7
 | Epic 7: Spawn limits and run budget | #134 | #135, #136, #137, #138, #139 |
 | Epic 8: Upstream 0.21.0 sync | #140 | #141, #142, #143, #144, #145 |
 | Epic 9: Worker model eval | #146 | #147, #148, #149, #150 |
+| Epic 10: Upstream 0.22.2 sync | #178 | #179, #180, #181, #182, #183, #184 |
+| Epic 11: Reduce the tokens per batch | #185 | #186, #187, #188, #189, #190 |
 
 | Requirements | Issue |
 |---|---|
@@ -449,6 +451,17 @@ Created by spec-to-issues on 2026-11-03 in `Crank-Git/issue-flow-codex`. Epics 7
 | FR-worker-model-eval-5, FR-worker-model-eval-7, FR-worker-model-eval-8, FR-worker-model-eval-9, FR-worker-model-eval-10, FR-worker-model-eval-11, FR-worker-model-eval-12, FR-worker-model-eval-13, FR-worker-model-eval-14, FR-worker-model-eval-15, FR-worker-model-eval-16, FR-worker-model-eval-17 | #148 |
 | FR-worker-model-eval-18, FR-worker-model-eval-19, FR-worker-model-eval-20, FR-worker-model-eval-21 | #149 |
 | FR-worker-model-eval-22, FR-worker-model-eval-23, FR-worker-model-eval-24, FR-worker-model-eval-25, FR-worker-model-eval-26, FR-worker-model-eval-27, FR-worker-model-eval-28 | #150 |
+| FR-upstream-022-1, FR-upstream-022-2, FR-upstream-022-7 | #179 |
+| FR-upstream-022-3, FR-upstream-022-4, FR-upstream-022-5, FR-upstream-022-6, FR-upstream-022-8 | #180 |
+| FR-upstream-022-9, FR-upstream-022-10, FR-upstream-022-11, FR-upstream-022-12, FR-upstream-022-13 | #181 |
+| FR-upstream-022-18, FR-upstream-022-19, FR-upstream-022-20, FR-upstream-022-21, FR-upstream-022-22, FR-upstream-022-23, FR-upstream-022-24, FR-upstream-022-25 | #182 |
+| FR-upstream-022-14, FR-upstream-022-15, FR-upstream-022-16, FR-upstream-022-17, FR-upstream-022-26, FR-upstream-022-27, FR-upstream-022-28, FR-upstream-022-29 | #183 |
+| FR-upstream-022-30, FR-upstream-022-31, FR-upstream-022-32 | #184 |
+| FR-context-cost-1, FR-context-cost-2 | #186 |
+| FR-context-cost-3, FR-context-cost-4, FR-context-cost-5, FR-context-cost-6, FR-context-cost-7, FR-context-cost-8 | #187 |
+| FR-context-cost-18, FR-context-cost-19, FR-context-cost-20 | #188 |
+| FR-context-cost-9, FR-context-cost-10, FR-context-cost-21, FR-context-cost-22, FR-context-cost-23, FR-context-cost-24, FR-context-cost-25 | #189 |
+| FR-context-cost-11, FR-context-cost-12, FR-context-cost-13, FR-context-cost-14, FR-context-cost-15, FR-context-cost-16, FR-context-cost-17 | #190 |
 
 ## Changelog
 

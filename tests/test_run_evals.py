@@ -227,6 +227,15 @@ class RecordTest(RunnerCase):
         self.assertEqual([g["type"] for g in record["graders"]], ["hidden_tests", "verdict", "diff_scope", "gh_log"])
         self.assertTrue(all(g["passed"] for g in record["graders"]), record["graders"])
 
+    def test_record_names_revision_settings_and_uncached_tokens(self):
+        self.run_suite("worker-pass", "--codex-version", "test-codex")
+        record = self.results()[0]
+        self.assertTrue(record["revision"])
+        self.assertEqual(record["tool_versions"]["codex"], "test-codex")
+        self.assertEqual(record["settings"]["rtk"], "disabled")
+        self.assertEqual(record["usage"]["uncached_input"],
+                         record["usage"]["input"] - record["usage"]["cached_input"])
+
     def test_record_sums_the_usage_of_all_rollouts(self):
         self.run_suite("worker-pass")
         usage = self.results()[0]["usage"]
@@ -568,9 +577,206 @@ class QuotaLimitTest(unittest.TestCase):
         self.assertTrue(summary["partial"])
         self.assertIn("--max-quota-percent off", summary["stop_reason"])
 
+    def test_shared_ledger_stops_a_new_invocation_before_its_first_run(self):
+        ledger = self.out / "quota.json"
+        ledger.write_text(json.dumps({"samples": [[10, self.WINDOW], [14, self.WINDOW]]}))
+        case = run_evals.load_cases(str(ROOT / "evals"), "worker", CASE)
+        with mock.patch.object(run_evals, "run_case") as run_case, \
+                mock.patch.object(run_evals, "load_cases", return_value=case), \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = run_evals.main(["--suite", "worker", "--case", CASE, "--runs", "1",
+                                   "--out", str(self.out / "next"), "--quota-ledger", str(ledger),
+                                   "--max-quota-percent", "3"])
+        self.assertEqual(run_case.call_count, 0)
+        self.assertEqual(code, 1)
+
+    def test_corrupt_quota_ledger_json_exits_with_one_error_line(self):
+        ledger = self.out / "quota.json"
+        ledger.write_text("{")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = run_evals.main(["--suite", "worker", "--case", CASE, "--runs", "1",
+                                   "--out", str(self.out / "corrupt"), "--quota-ledger", str(ledger)])
+        self.assertEqual(code, 2)
+        self.assertEqual(stderr.getvalue(), "error: invalid quota ledger JSON\n")
+
+    def test_malformed_quota_ledger_sample_exits_with_one_error_line(self):
+        ledger = self.out / "quota.json"
+        ledger.write_text(json.dumps({"samples": [[10, self.WINDOW], [14]]}))
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = run_evals.main(["--suite", "worker", "--case", CASE, "--runs", "1",
+                                   "--out", str(self.out / "malformed"), "--quota-ledger", str(ledger)])
+        self.assertEqual(code, 2)
+        self.assertEqual(stderr.getvalue(), "error: invalid quota ledger sample at index 1\n")
+
     def test_rejects_a_limit_that_is_not_a_number(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             run_evals.main(["--suite", "worker", "--max-quota-percent", "lots", "--out", str(self.out)])
+
+
+class ComparisonTest(unittest.TestCase):
+    CASE = "worker-easy-negative-qty"
+    CONTRACT = [grader["type"] for grader in run_evals.load_cases(str(ROOT / "evals"), "worker", CASE)[0]["graders"]]
+
+    @staticmethod
+    def record(revision, run, input_tokens, uncached, output, passed=True, tracker_calls=2):
+        return {"revision": revision, "case": ComparisonTest.CASE, "run": run, "suite": "worker",
+                "tool_versions": {"codex": "0.166.0", "python": "3.13.1", "fake_gh": "fixture-v1"},
+                "settings": {"model": "m", "effort": "low", "rtk": "disabled",
+                             "permission_profile": "issue_flow", "fixture": "f", "fake_forge": "fakegh"},
+                "outcome": "pass" if passed else "fail", "grader_contract": ComparisonTest.CONTRACT,
+                "graders": [{"type": name, "passed": passed} for name in ComparisonTest.CONTRACT],
+                "usage": {"input": input_tokens, "cached_input": input_tokens - uncached,
+                          "uncached_input": uncached, "output": output,
+                          "calls": 4}, "tracker_calls": tracker_calls}
+
+    def pair(self):
+        baseline = [self.record("base", n, 100, 40, 20) for n in (1, 2, 3)]
+        candidate = [self.record("cand", n, 80, 30, 20) for n in (1, 2, 3)]
+        return {"partial": False, "quota_share": 0, "records": baseline}, \
+            {"partial": False, "quota_share": 0, "records": candidate}
+
+    def test_complete_pair_reports_medians_and_applies_both_limits(self):
+        base, candidate = self.pair()
+        result = run_evals.compare_results(base, candidate)
+        self.assertEqual(result["decision"], "adopt")
+        self.assertEqual(result["cases"][self.CASE]["baseline"]["median_input"], 100)
+        self.assertEqual(result["cases"][self.CASE]["candidate"]["median_uncached_plus_output"], 50)
+
+    def test_comparison_defers_when_records_claim_only_a_verdict_grader(self):
+        base, candidate = self.pair()
+        for row in base["records"] + candidate["records"]:
+            row["grader_contract"] = ["verdict"]
+            row["graders"] = [{"type": "verdict", "passed": True}]
+        self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_combined_cost_uses_sum_of_component_medians(self):
+        base, candidate = self.pair()
+        vals = [(0, 100), (10, 10), (100, 0)]
+        for row, (uncached, output) in zip(base["records"], vals):
+            row["usage"].update(uncached_input=uncached, output=output)
+        result = run_evals.compare_results(base, candidate)
+        self.assertEqual(result["cases"][self.CASE]["baseline"]["median_uncached_plus_output"], 20)
+
+    def test_comparison_reports_extra_calls_and_turns(self):
+        base, candidate = self.pair()
+        for row in base["records"]:
+            row["extra_turns"] = 1
+        for row in candidate["records"]:
+            row["extra_turns"] = 3
+        result = run_evals.compare_results(base, candidate)
+        self.assertEqual(result["cases"][self.CASE]["baseline"]["median_extra_turns"], 1)
+        self.assertEqual(result["cases"][self.CASE]["candidate"]["median_extra_turns"], 3)
+        self.assertEqual(result["cases"][self.CASE]["baseline"]["median_calls"], 4)
+        self.assertEqual(result["cases"][self.CASE]["baseline"]["median_tracker_calls"], 2)
+
+    def test_comparison_marks_missing_turn_evidence_unknown(self):
+        base, candidate = self.pair()
+        group = run_evals.comparison_group(base["records"])
+        self.assertIsNone(group["median_extra_turns"])
+        self.assertEqual(group["extra_turns_evidence"], "unknown")
+
+    def test_report_derives_twenty_uncached_tokens_from_synthetic_counts(self):
+        record = self.record("base", 1, 100, 20, 5)
+        self.assertEqual(record["usage"]["input"] - record["usage"]["cached_input"], 20)
+        self.assertEqual(record["settings"]["model"], "m")
+        self.assertEqual(record["revision"], "base")
+        self.assertEqual(record["usage"]["calls"], 4)
+
+    def test_mismatched_settings_yield_no_decision(self):
+        base, candidate = self.pair()
+        candidate["records"][0]["settings"]["effort"] = "high"
+        result = run_evals.compare_results(base, candidate)
+        self.assertEqual(result["decision"], "defer")
+        self.assertIn("settings", result["reason"])
+
+    def test_mismatched_tool_versions_yield_no_decision(self):
+        base, candidate = self.pair()
+        candidate["records"][0]["tool_versions"]["codex"] = "0.167.0"
+        result = run_evals.compare_results(base, candidate)
+        self.assertEqual(result["decision"], "defer")
+        self.assertIn("tool versions", result["reason"])
+
+    def test_missing_tool_versions_yield_no_decision(self):
+        base, candidate = self.pair()
+        del candidate["records"][0]["tool_versions"]
+        self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_incomplete_identity_yields_no_decision(self):
+        fields = {"tool_versions": ("codex", "python", "fake_gh"),
+                  "settings": ("model", "effort", "rtk", "permission_profile", "fixture", "fake_forge")}
+        for section, keys in fields.items():
+            for key in keys:
+                for value in (None, "", " ", "unknown", 1, [], {}):
+                    with self.subTest(section=section, key=key, value=value):
+                        base, candidate = self.pair()
+                        for row in base["records"] + candidate["records"]:
+                            if value is None:
+                                del row[section][key]
+                            else:
+                                row[section][key] = value
+                        self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_invalid_run_identity_yields_no_decision(self):
+        for key in ("revision", "case", "suite"):
+            for value in (None, "", " ", "unknown", 1, [], {}):
+                with self.subTest(key=key, value=value):
+                    base, candidate = self.pair()
+                    for row in base["records"]:
+                        row[key] = value
+                    if key != "revision":
+                        for row in candidate["records"]:
+                            row[key] = value
+                    self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_mismatched_suites_yield_no_decision(self):
+        base, candidate = self.pair()
+        for row in candidate["records"]:
+            row["suite"] = "pm"
+        self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_incomplete_pair_yields_no_decision(self):
+        base, candidate = self.pair()
+        candidate["records"].pop()
+        self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_missing_usage_yields_no_decision(self):
+        base, candidate = self.pair()
+        del candidate["records"][0]["usage"]
+        self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_failed_candidate_grader_rejects_adoption(self):
+        base, candidate = self.pair()
+        candidate["records"][0]["graders"][0]["passed"] = False
+        candidate["records"][0]["outcome"] = "fail"
+        result = run_evals.compare_results(base, candidate)
+        self.assertEqual(result["decision"], "keep-baseline")
+
+    def test_offline_replay_records_are_not_comparable(self):
+        base, candidate = self.pair()
+        base["records"][0]["comparable"] = False
+        result = run_evals.compare_results(base, candidate)
+        self.assertEqual(result["decision"], "defer")
+        self.assertIn("offline replay", result["reason"])
+
+    def test_quota_stop_across_revisions_yields_no_decision(self):
+        base, candidate = self.pair()
+        candidate["partial"] = True
+        self.assertEqual(run_evals.compare_results(base, candidate, quota_stopped=True)["decision"], "defer")
+
+    def test_combined_quota_share_uses_one_limit(self):
+        base, candidate = self.pair()
+        base["quota_share"], candidate["quota_share"] = 2, 2
+        result = run_evals.compare_results(base, candidate, quota_limit=3)
+        self.assertEqual(result["decision"], "defer")
+        self.assertIn("combined revision quota", result["reason"])
+
+    def test_same_revision_yields_no_adoption_decision(self):
+        base, candidate = self.pair()
+        for row in candidate["records"]:
+            row["revision"] = "base"
+        self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
 
 
 if __name__ == "__main__":

@@ -92,7 +92,7 @@ class TestBuildRoles(Fixture):
         role = tomllib.loads(
             (self.repo / "roles" / "issue-worker-escalated.toml").read_text(encoding="utf-8"))
         self.assertEqual(role["name"], "issue_worker_escalated")
-        self.assertEqual((role["model"], role["model_reasoning_effort"]), ("gpt-6.1-sol", "medium"))
+        self.assertEqual((role["model"], role["model_reasoning_effort"]), ("gpt-6.3-astra", "medium"))
         self.assertTrue(role["description"].startswith("Escalation worker."))
         self.assertEqual(role["developer_instructions"], self.role()["developer_instructions"])
 

@@ -28,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 OPERATOR_AUTH = Path.home() / ".codex" / "auth.json"
 BED_REPO = "Crank-Git/issue-flow-codex-testbed"
-PM_MODEL = "gpt-6.1-sol"
+PM_MODEL = "gpt-6.2-sol"
 WORKER_MODEL = "gpt-6-luna"
 WAIT_MS = 60000
 WAIT_SWEEP_MS = 1000
@@ -195,6 +195,8 @@ def exec_codex(work, prompt, name, model=PM_MODEL, timeout=3300, trust_hooks=Tru
     if resume:
         argv.append("resume")
     argv += ["-m", model, "--json"]
+    if model == PM_MODEL:
+        argv += ["-c", 'model_reasoning_effort="medium"']
     if trust_hooks:
         argv.append("--dangerously-bypass-hook-trust")
     argv += ["-c", 'approval_policy="never"']

@@ -38,7 +38,9 @@ per machine, and again after each plugin update.
 The command writes `issue-flow.config.toml` and the role files in `agents/` in
 `$CODEX_HOME`, or in `~/.codex` when `CODEX_HOME` is not set. It never writes
 `config.toml` and never sets `approval_policy`. The profile applies only to a session
-that starts with `-p issue-flow`.
+that starts with `-p issue-flow`. Setup adds `model = "gpt-6.2-sol"` and
+`model_reasoning_effort = "medium"` only when each key is absent.
+Keep any explicit PM choice. For one session, the operator can pass `-m` and `-c model_reasoning_effort=...` at launch.
 
 To check the user-level setup, run
 `python3 <pluginRoot>/scripts/setup_project.py check --user` and show the output. Each
@@ -87,8 +89,7 @@ default concurrency of 3, so its thread limit is 7.
 When the operator asks to check the project setup, run
 `python3 <pluginRoot>/scripts/setup_project.py check --project <project>` and show the
 output. The command writes nothing. Each item is `ok`, `missing`, or `stale`. A role
-file is `stale` when its keys other than `model` and `model_reasoning_effort` differ from
-the plugin copy. The `hooks` item is always
+file is `stale` when it differs from the plugin copy with the configured model and effort. The `hooks` item is always
 `unknown`: tell the operator to run `/hooks` to see the trust state. Exit code 1 means
 an item is `missing` or `stale`. Offer to run the setup procedure to repair it.
 
@@ -98,8 +99,10 @@ an item is `missing` or `stale`. Offer to run the setup procedure to repair it.
   `# issue-flow:end`. The script changes no text outside those lines.
 - The thread limit is the run concurrency plus 4. The script reads the concurrency from
   `<project>/.issue-flow.json` and uses 3 when the file has none.
-- Setup reads `workerModel`, `workerEffort`, and `helperModel` from
-  `<project>/.issue-flow.codex.json`. It uses each plugin role value when a key is absent.
+- Setup reads `.issue-flow.codex.json` in the Codex home for user setup or the project root for project setup.
+  Use `workerModel` and `workerEffort` for workers. Use `escalationModel` and `escalationEffort` for escalations.
+  Use `helperModel` for helper roles. A missing key keeps the role default.
+  For planning explorers, the skills read `explorerModel` and `explorerEffort` from the project file at spawn time.
 - If the operator changes concurrency, rerun `plan` and show its full diff. Ask about
   `.codex/config.toml` only, then apply only that file with `--accept .codex/config.toml`.
 - A rerun of `apply` keeps a `default_permissions` line that the block holds, unless

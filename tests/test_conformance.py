@@ -85,9 +85,9 @@ class RolloutModelsTest(unittest.TestCase):
 
 class EscalationResultTest(unittest.TestCase):
     def test_passes_when_a_turn_ran_on_the_role_file_model(self):
-        ok, text = conformance.escalation_result(["gpt-6-luna", "gpt-6.1-sol"], set())
+        ok, text = conformance.escalation_result(["gpt-6-luna", "gpt-6.3-astra"], set())
         self.assertTrue(ok)
-        self.assertIn("gpt-6.1-sol", text)
+        self.assertIn("gpt-6.3-astra", text)
 
     def test_fails_when_no_turn_ran_on_the_role_file_model(self):
         ok, _ = conformance.escalation_result(["gpt-6-luna", "gpt-6-luna"], set())
@@ -173,6 +173,7 @@ class FixtureTest(unittest.TestCase):
     def test_escalated_probe_role_sets_the_escalation_model(self):
         data = tomllib.loads((FIXTURES / "roles" / "escalated_probe.toml").read_text())
         self.assertEqual(data["model"], conformance.ESCALATION_MODEL)
+        self.assertEqual(data["model_reasoning_effort"], "medium")
 
 
 if __name__ == "__main__":

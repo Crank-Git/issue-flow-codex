@@ -56,13 +56,13 @@ It ports the two upstream hooks and adds the role guard.
 
 - FR-plugin-packaging-40 — The setup skill uses the user-level mode unless the operator asks for per-project mode.
 - FR-plugin-packaging-41 — The user-level mode works in `$CODEX_HOME`, or in `~/.codex` when `CODEX_HOME` is not set. This directory is the Codex home.
-- FR-plugin-packaging-42 — `setup_project.py apply --user` writes `issue-flow.config.toml` in the Codex home. The file holds `default_permissions = "issue_flow"` first, then the `[features.multi_agent_v2]` table of the config block for concurrency 3, then the permission profile `issue_flow` of the config block.
-- FR-plugin-packaging-43 — `setup_project.py apply --user` copies each file in `<pluginRoot>/roles/` into `agents/` in the Codex home.
+- FR-plugin-packaging-42 — `setup_project.py apply --user` writes `issue-flow.config.toml` in the Codex home. The file holds `default_permissions = "issue_flow"` first, then the PM defaults, then the `[features.multi_agent_v2]` table of the config block for concurrency 3, then the permission profile `issue_flow` of the config block.
+- FR-plugin-packaging-43 — `setup_project.py apply --user` copies each file in `<pluginRoot>/roles/` into `agents/` in the Codex home. It applies role choices from `.issue-flow.codex.json` in that home.
 - FR-plugin-packaging-44 — The user-level mode never writes `config.toml` and never sets `approval_policy`.
 - FR-plugin-packaging-45 — `apply --user` replaces a file that differs only when `--accept` names that file. Else it prints the diff of that file and exits 1. In `issue-flow.config.toml`, it replaces only `default_permissions`, `[features.multi_agent_v2]`, and `[permissions.issue_flow]` with its subtables, and keeps every other line.
 - FR-plugin-packaging-46 — A second `apply --user` writes no file and prints `no changes`.
 - FR-plugin-packaging-47 — The setup skill runs `plan --user` and prints the command `python3 <pluginRoot>/scripts/setup_project.py apply --user` with the absolute plugin root. The operator runs the command outside Codex, because the session cannot write the Codex home.
-- FR-plugin-packaging-48 — `check --user` reports each file of the user-level mode as `ok`, `missing`, or `stale`, and writes no file. For `issue-flow.config.toml`, it compares only the keys of FR-plugin-packaging-45, because Codex saves its own state in that file (codex-harness.md, fact 29).
+- FR-plugin-packaging-48 — `check --user` reports each file of the user-level mode as `ok`, `missing`, or `stale`, and writes no file. For `issue-flow.config.toml`, it checks the keys of FR-plugin-packaging-45 and the presence of both PM keys.
 - FR-plugin-packaging-49 — `check --project` passes when the user-level setup or the project setup is complete. With a complete user-level setup, a missing project item is `not used`. When neither is complete, the output ends with `fix: python3 <pluginRoot>/scripts/setup_project.py apply --user`.
 - FR-plugin-packaging-50 — `scripts/worktree.py create` adds `.worktrees/` to the local git exclude file when no ignore rule covers `.worktrees/`.
 
@@ -241,10 +241,12 @@ enabled = true
 ### The user-level profile file
 
 `issue-flow.config.toml` in the Codex home holds the thread limit and the profile of the
-config block, with `default_permissions` first:
+config block. Setup adds each missing PM key and keeps each explicit value.
 
 ```toml
 default_permissions = "issue_flow"
+model = "gpt-6.2-sol"
+model_reasoning_effort = "medium"
 
 [features.multi_agent_v2]
 enabled = true

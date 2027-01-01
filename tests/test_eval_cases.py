@@ -52,26 +52,39 @@ def run_hidden_tests(case, patch):
 
 
 class SuiteTest(unittest.TestCase):
-    def test_worker_suite_has_eleven_cases(self):
-        self.assertEqual(len(worker_cases()), 11)
+    def test_worker_suite_has_fourteen_cases(self):
+        self.assertEqual(len(worker_cases()), 14)
         self.assertTrue((WORKER / "_fixture").is_dir())
         self.assertTrue((WORKER / "_fixture_large").is_dir())
 
-    def test_ten_worker_cases_have_a_reference_patch_and_hidden_tests(self):
+    def test_eleven_worker_cases_have_a_reference_patch_and_hidden_tests(self):
         names = [case.name for case in patch_cases()]
-        self.assertEqual(len(names), 10)
+        self.assertEqual(len(names), 11)
         self.assertNotIn("worker-hard-ambiguous-tax", names)
         for case in patch_cases():
             self.assertTrue(any((case / "hidden").glob("hidden_test*.py")), case.name)
 
+    def test_new_worker_cases_load(self):
+        names = {case.name for case in worker_cases()}
+        self.assertTrue({
+            "worker-bug-already-fixed",
+            "worker-bug-intended",
+            "worker-medium-outside-finding",
+        } <= names)
+
     def test_checker_cases_present(self):
         cases = sorted(p for p in CHECKER.iterdir() if (p / "case.json").is_file())
-        self.assertEqual(len(cases), 11)
+        self.assertEqual(len(cases), 14)
         self.assertEqual(len([c for c in cases if c.name.startswith("checker-full-")]), 10)
+        self.assertTrue({
+            "checker-required-test-edit",
+            "checker-weakened-test",
+            "checker-weakened-test-large",
+        } <= {case.name for case in cases})
         self.assertTrue((CHECKER / "checker-partial-hard-error-lines" / "partial.patch").is_file())
         for case in cases:
             self.assertEqual(
-                grader_types(case) - {"checker_verdict", "refs_unchanged", "gh_log"}, set(),
+                grader_types(case) - {"checker_verdict", "refs_unchanged", "gh_log", "llm", "file"}, set(),
                 case.name)
 
     def test_case_graders_kept(self):
@@ -85,7 +98,7 @@ class SuiteTest(unittest.TestCase):
 
     def test_readme_names_source_tag_license(self):
         text = (EVALS / "README.md").read_text(encoding="utf-8")
-        for needle in ("Sniper7Kills-LLC/claude-plugins", "issue-flow--v0.21.0", "MIT",
+        for needle in ("Sniper7Kills-LLC/claude-plugins", "issue-flow--v0.22.2", "MIT",
                        "Copyright (c) 2026 Sniper7Kills LLC"):
             self.assertIn(needle, text)
 

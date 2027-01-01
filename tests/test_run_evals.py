@@ -649,6 +649,12 @@ class ComparisonTest(unittest.TestCase):
         self.assertEqual(result["cases"]["small"]["baseline"]["median_calls"], 4)
         self.assertEqual(result["cases"]["small"]["baseline"]["median_tracker_calls"], 2)
 
+    def test_comparison_marks_missing_turn_evidence_unknown(self):
+        base, candidate = self.pair()
+        group = run_evals.comparison_group(base["records"])
+        self.assertIsNone(group["median_extra_turns"])
+        self.assertEqual(group["extra_turns_evidence"], "unknown")
+
     def test_report_derives_twenty_uncached_tokens_from_synthetic_counts(self):
         record = self.record("base", "small", 1, 100, 20, 5)
         self.assertEqual(record["usage"]["input"] - record["usage"]["cached_input"], 20)

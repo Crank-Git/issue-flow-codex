@@ -971,6 +971,7 @@ def run_case(case, suite, run_number, args, run_dir):
         "outcome": outcome, "error": error,
         "duration_s": round(duration, 3),
         "usage": counts,
+        "extra_turns": None,
         "rollouts": [{key: row[key] for key in ("path", "id", "role", "model", "calls")} for row in rollouts],
         "tracker_calls": len(ctx["gh_log"]),
         "last_message": message,

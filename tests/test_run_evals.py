@@ -772,6 +772,29 @@ class ComparisonTest(unittest.TestCase):
                             row[key] = value
                     self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
 
+    def test_noninteger_run_numbers_yield_no_decision(self):
+        for value in ([], {}, None, True, "1", 0, -1, 1.0):
+            with self.subTest(value=value):
+                base, candidate = self.pair()
+                base["records"][0]["run"] = value
+                self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_invalid_usage_numbers_yield_no_decision(self):
+        for value in (True, [], {}, None, "100", float("nan"), float("inf")):
+            with self.subTest(value=value):
+                base, candidate = self.pair()
+                base["records"][0]["usage"]["input"] = value
+                self.assertEqual(run_evals.compare_results(base, candidate)["decision"], "defer")
+
+    def test_malformed_optional_call_metrics_are_unknown(self):
+        base, _ = self.pair()
+        for row in base["records"]:
+            row["tracker_calls"] = True
+            row["extra_turns"] = float("nan")
+        summary = run_evals.comparison_group(base["records"])
+        self.assertIsNone(summary["median_tracker_calls"])
+        self.assertIsNone(summary["median_extra_turns"])
+
     def test_mismatched_suites_yield_no_decision(self):
         base, candidate = self.pair()
         for row in candidate["records"]:

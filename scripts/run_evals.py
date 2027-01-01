@@ -1020,7 +1020,8 @@ def tool_versions(codex_version):
 
 def median(values):
     """Return the median of numeric values, or None when the values are incomplete."""
-    values = [value for value in values if isinstance(value, (int, float))]
+    values = [value for value in values if isinstance(value, (int, float))
+              and not isinstance(value, bool) and math.isfinite(value)]
     if not values:
         return None
     ordered = sorted(values)
@@ -1053,6 +1054,10 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
     """
     result = {"decision": "defer", "reason": None, "cases": {}, "baseline_revision": None,
               "candidate_revision": None, "input_reduction": None, "quota_share": None}
+    if (not isinstance(quota_limit, (int, float)) or isinstance(quota_limit, bool)
+            or not math.isfinite(quota_limit) or quota_limit < 0):
+        result["reason"] = "quota limit is invalid"
+        return result
     if not isinstance(baseline, dict) or not isinstance(candidate, dict):
         result["reason"] = "result file must contain a JSON object"
         return result
@@ -1102,8 +1107,12 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
     for name in sorted(case_names):
         old = [r for r in left if r.get("case") == name]
         new = [r for r in right if r.get("case") == name]
-        if len(old) != 3 or len(new) != 3 or {r.get("run") for r in old} != {1, 2, 3} \
-                or {r.get("run") for r in new} != {1, 2, 3}:
+        old_runs = [r.get("run") for r in old]
+        new_runs = [r.get("run") for r in new]
+        valid_runs = all(isinstance(run, int) and not isinstance(run, bool) and run > 0
+                         for run in old_runs + new_runs)
+        if (len(old) != 3 or len(new) != 3 or not valid_runs
+                or sorted(old_runs) != [1, 2, 3] or sorted(new_runs) != [1, 2, 3]):
             result["reason"] = f"case {name} does not have three complete runs per revision"
             return result
         reference_settings = old[0].get("settings")
@@ -1131,6 +1140,8 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
             return result
         complete = all(isinstance(r.get("usage"), dict)
                        and all(isinstance(r["usage"].get(field), (int, float))
+                               and not isinstance(r["usage"].get(field), bool)
+                               and math.isfinite(r["usage"].get(field))
                                for field in ("input", "uncached_input", "output", "calls"))
                        and isinstance(r.get("graders"), list)
                        and [g.get("type") for g in r["graders"] if isinstance(g, dict)] == expected_contract

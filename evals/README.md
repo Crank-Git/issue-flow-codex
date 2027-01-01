@@ -1,22 +1,15 @@
-# Worker and checker evals
+# Worker, checker and PM evals
 
-This directory holds the eval cases of the worker model eval (Feature 10). The cases measure
-what a worker and a criteria checker do on one concrete issue, so that a model choice can be
-compared with a baseline.
+This directory holds the worker and criteria-checker model cases of Feature 10, and the
+offline PM session case of Feature 12.
 
 ## Source and license
 
 The cases come from the upstream repository `Sniper7Kills-LLC/claude-plugins`
-(https://github.com/Sniper7Kills-LLC/claude-plugins), tag `issue-flow--v0.21.0`, commit
-`39f2261b11cc1a5c6cf75ee1310bc2419767644f`. Each case file is a byte-identical copy. The
-`verbatim` entries of `upstream.lock` record the upstream path and the SHA-256 of each file,
-and `python3 scripts/upstream_sync.py --check` fails when a copy differs.
-
-Exception: the `case.json` and `tracker.json` files of the 11 worker cases come from upstream
-`dev` at commit `c7b95d29dd0c221a4d1df60de7435ca20c9a5ea7` (upstream PR #126), because no tag
-holds them yet. In the old brief, `batch: standalone` disagreed with `ci: skip`. The new brief
-names a single-member batch, and each tracker holds its `type:batch` issue. These 22 files are
-`patched` in `upstream.lock` until the next upstream tag.
+(https://github.com/Sniper7Kills-LLC/claude-plugins), tag `issue-flow--v0.22.2`, commit
+`94fc108e7fe5d9c05918e0f6f80b9dad0d909da3`. The worker and checker cases are byte-identical
+copies. The PM case adapts the upstream `pm-session-batch` case to the Codex runner.
+The entries of `upstream.lock` record each upstream path and its SHA-256.
 
 The upstream cases are under the MIT license:
 
@@ -55,43 +48,50 @@ SOFTWARE.
 | `evals/worker/_fixture/` | The small project of the cases tagged `small`. |
 | `evals/worker/_fixture_large/` | The large project of the cases tagged `large`. |
 | `evals/checker/<case>/case.json` | One criteria-checker case. It reuses the fixture, the tracker, and the patch of a worker case. |
+| `evals/pm/pm-session-batch/case.json` | One offline PM session replay with a fake tracker and supplied verdicts. |
 | `evals/checker/checker-partial-hard-error-lines/partial.patch` | An incomplete patch. The checker must report an unmet criterion. |
 | `evals/fakegh/gh` | The fake `gh`. It serves the tracker of one run from `$IFE_TRACKER` and logs each call to `$IFE_GH_LOG`. An unknown command exits 1 and the log records an error. |
 | `evals/results/` | Run results. Git ignores this directory. |
 
 The worker case `worker-hard-ambiguous-tax` expects the outcome `needs-feedback`. It has no
-`reference.patch` and no `hidden/` directory, so 10 worker cases have a reference patch.
+`reference.patch` and no `hidden/` directory, so 11 worker cases have a reference patch.
 
 ## Case files
 
-The `prompt` of a case is the upstream dispatcher prompt for Claude Code. The port runner
-builds the Codex dispatcher prompt from the text between `BRIEF START` and `BRIEF END`, so
-`case.json` stays a copy of upstream. The graders are `hidden_tests`, `verdict`,
-`diff_scope`, `gh_log` (worker), and `checker_verdict`, `refs_unchanged`, `gh_log` (checker).
-The upstream README at the tag above defines the case format, the graders, and the schemas of
-`tracker.json` and the `gh` log.
+The `prompt` of a worker or checker case is the upstream dispatcher prompt for Claude Code.
+The port runner builds the Codex dispatcher prompt from the text between `BRIEF START` and
+`BRIEF END`. The worker and checker case files stay copies of upstream.
+
+The worker graders are `hidden_tests`, `verdict`, `diff_scope`, `file`, `gh_log`, and `llm`.
+The checker graders are `checker_verdict`, `refs_unchanged`, `file`, `llm`, and `gh_log`.
+The `file` grader checks a regular expression. The port does not run an LLM judge.
+A case with an `llm` grader loads, but that grader fails with a not-ported result.
+The upstream README at the tag above defines the case format, the graders, and the schemas
+of `tracker.json` and the `gh` log.
 
 ## Run the cases
 
-`scripts/run_evals.py` runs the cases of one suite on `codex exec` and grades each run. It
-ports `scripts/run-evals.py` of upstream. A run uses the quota of the operator's Codex
-account, so run it only on request.
+`scripts/run_evals.py` runs worker and checker cases on `codex exec` and grades each run.
+The PM suite replays fixture actions against the fake tracker. It also uses a local git
+remote. The suite does not start Codex or spawn a subagent.
 
 ```
-python3 scripts/run_evals.py --suite worker|checker [--case <glob>] [--tag <tag>] [--runs N]
+python3 scripts/run_evals.py --suite worker|checker|pm [--case <glob>] [--tag <tag>] [--runs N]
     [--out <dir>] [--worker-model <id>] [--worker-effort <level>] [--max-quota-percent <p>|off]
     [--keep]
 ```
 
-Each run has a new sandbox: a git repo with a local bare origin, the case tracker, a copy of
-the plugin tree (without `evals/`, `.git`, `.worktrees`, and `.claude`) that the brief names
-as `pluginRoot` and `qualityRule`, a copy of the fake `gh` first on `PATH`, and an isolated
-`CODEX_HOME`. The `:workspace` profile lets the agent read the whole disk, so the hidden
-tests and the reference patches stay out of every path that the brief names. The isolated home links `auth.json` from
-`~/.codex/`, holds `config.toml` with the `issue_flow` permission profile, and
-holds a copy of `roles/*.toml` in `agents/`. The runner writes to `~/.codex/` in one case: when Codex replaces
-the link with a refreshed token (codex-harness, "auth.json is written through a temporary file"), the runner copies that token back to
-`~/.codex/auth.json` (mode 600) and prints one line.
+Each worker and checker run has a new sandbox. It holds a git repo with a local bare origin
+and the case tracker. The runner copies the plugin tree without `evals/`, `.git`,
+`.worktrees`, and `.claude`. The brief names this copy as `pluginRoot` and `qualityRule`.
+The fake `gh` comes first on `PATH`. The runner also makes an isolated `CODEX_HOME`.
+
+The `:workspace` profile lets an agent read the whole disk. The hidden tests and reference
+patches stay out of every path named in the brief. The isolated home links `auth.json` from
+`~/.codex/`. It holds `config.toml` with the `issue_flow` permission profile and a copy of
+`roles/*.toml` in `agents/`. If Codex replaces the link with a refreshed token, the runner
+copies that token back to `~/.codex/auth.json` and prints one line. Evidence: [Codex harness
+fact 29](docs/specs/pages/codex-harness.md).
 
 - The dispatcher runs `codex exec -m gpt-6-luna` with `approval_policy="never"` and stdin
   closed. It spawns one `issue_worker` (worker suite) or `criteria_checker` (checker suite)
@@ -103,13 +103,15 @@ the link with a refreshed token (codex-harness, "auth.json is written through a 
 - The hidden tests are copied into a separate clone after the agent has finished.
 - `large` cases run last.
 - `IFE_CODEX` replaces the `codex` binary. The tests use it with `tests/fake_codex.py`.
+- `--suite pm` replays the tracker actions of `pm-session-batch`. The grader checks two
+  sweeps, triage labels, plan comments, checker evidence, one sub-merge, and one return.
+  The runner reports zero model tokens for this offline replay.
 
-The runner writes `results.json` and `summary.json` in `evals/results/<UTC time>/`, and
-`<case>/run-<n>/` with the Codex output, the `gh` log, and all rollout files (the root
-rollout holds the quota samples). A record holds `case`, `run`, `suite`, `worker_model`, `worker_effort`,
-`dispatcher_model`, `graders` (type, `passed`, `detail`), `outcome`, `error`, `duration_s`,
-`usage` (the `scripts/usage.py` totals of all rollouts of the run), `rollouts` (path, id,
-role, model, and calls of each), `last_message`, and `sandbox` (its path with `--keep`, else null).
+The worker and checker suites save Codex output, the `gh` log, and rollout files.
+They use `evals/results/<UTC time>/<case>/run-<n>/`.
+
+A PM record saves the tracker log and final tracker state. It names the local fake transport
+and reports zero model tokens.
 
 The `outcome` is `pass` (every grader passed), `fail`, or `error`. A run is an `error` when it
 times out, when `codex` exits non-zero (the error names the exit code and the last stderr line), or
@@ -130,3 +132,34 @@ run 2 and asks for `--max-quota-percent off`.
 The limit is approximate. `used_percent` is a whole number, and the check runs between runs.
 One invocation can use the limit plus one run plus up to 1 point. The share also misses the
 quota that run 1 used before its first sample.
+
+### Compare saved revisions
+
+Each run record names its revision and the settings that define a matched case. It reports
+model calls, tracker calls, cached input and input that the cache did not cover. PM fixture
+replays report no model token counts. The usage report derives uncached input by subtracting
+cached input from input.
+
+Pass `--codex-version` when you run an eval that you will compare. The record also stores the
+Python version and the fake forge file digest. The comparison defers when any tool version is
+missing or differs between revisions.
+
+Use the same quota ledger for the baseline and candidate commands. The ledger records both
+quota samples and one identity. Each result file records the samples that the ledger held
+when that revision finished. The comparison requires both results to name the same ledger.
+
+Run the baseline and candidate with the same `--quota-ledger` path. Then compare their
+saved `results.json` files with:
+
+```
+python3 scripts/compare_evals.py <baseline-results.json> <candidate-results.json>
+```
+
+The command prints one JSON line.
+
+The comparison requires three complete runs for each case and revision. It checks that the
+settings and cases match, then reports per-case medians. The default quota limit is 3 percent
+across the full ledger span. The comparison uses the candidate file's cumulative samples, so
+it includes the gap between revision runs. A partial run, missing quota sample or quota stop
+defers the decision. The comparison keeps the baseline when candidate graders fail, median
+input falls by less than 10 percent, or median uncached input plus output increases.

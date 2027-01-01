@@ -47,19 +47,22 @@ def make_project(base):
     git(repo, "config", "user.name", "test")
     with open(os.path.join(repo, "README.md"), "w", encoding="utf-8") as handle:
         handle.write("test\n")
+    write_config(repo, {"version": 1, "forge": {"type": "gitea"}})
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "init")
     git(repo, "remote", "add", "origin", remote)
     git(repo, "push", "-q", "origin", "main")
     git(repo, "push", "-q", "origin", "main:refs/heads/dev")
     git(repo, "push", "-q", "origin", "main:refs/heads/epic/42-auth")
-    write_config(repo, {"version": 1, "forge": {"type": "gitea"}})  # gitea keeps gh off the network
     return repo
 
 
 def write_config(repo, config):
     with open(os.path.join(repo, ".issue-flow.json"), "w", encoding="utf-8") as handle:
         json.dump(config, handle)
+    if os.path.isdir(os.path.join(repo, ".git")):
+        git(repo, "add", ".issue-flow.json")
+        git(repo, "commit", "-q", "-m", "save test config")
 
 
 class PreflightTest(unittest.TestCase):
@@ -100,9 +103,16 @@ class PreflightTest(unittest.TestCase):
         plain = os.path.join(self.base, "plain")
         subprocess.run(["git", "init", "-q", "-b", "main", plain], check=True)
         out = self.run_hook(dict(PAYLOAD, cwd=plain), plain)
-        self.assertEqual(out.splitlines(), [
+        self.assertEqual(out.splitlines()[:2], [
             f"issue-flow preflight: ran {self.installed()}",
             "issue-flow preflight: source=startup"])
+        self.assertEqual(sum(line.startswith("- RTK:") for line in out.splitlines()), 1)
+
+    def test_stops_an_unattended_run_without_a_project_config(self):
+        plain = os.path.join(self.base, "unconfigured")
+        subprocess.run(["git", "init", "-q", "-b", "main", plain], check=True)
+        out = self.run_hook(dict(PAYLOAD, cwd=plain), plain, {"ISSUE_FLOW_UNATTENDED": "1"})
+        self.assertIn("- unattended: STOP (no committed .issue-flow.json)", out)
 
     def test_prints_the_ran_line_in_a_directory_that_is_not_a_repository(self):
         not_repo = self.not_a_repo()
@@ -129,6 +139,51 @@ class PreflightTest(unittest.TestCase):
         out = self.run_hook(dict(PAYLOAD, cwd=self.project), self.project,
                             env={"ISSUE_FLOW_PREFLIGHT": "off"})
         self.assertIsNone(out)
+
+    def test_reports_rtk_absent_when_no_executable_is_available(self):
+        path = os.path.join(self.base, "empty-path")
+        os.makedirs(path)
+        digest = self.run_hook(dict(PAYLOAD, cwd=self.project), self.project,
+                               env={"PATH": path})
+        self.assertIn("- RTK: not installed", digest)
+
+    def test_reports_rtk_installed_without_a_codex_hook(self):
+        digest = self.rtk_digest("[--] Global hook: not found\n[--] Local hook: not found")
+        self.assertIn("- RTK: installed; Codex hook not configured", digest)
+
+    def test_reports_a_configured_rtk_hook_as_unverified(self):
+        digest = self.rtk_digest("[ok] Global hook: /fixture/hooks.json\n"
+                                 "[--] Local hook: not found")
+        self.assertIn("- RTK: Codex hook configured globally; execution unverified", digest)
+
+    def test_reports_a_project_rtk_hook_as_unverified(self):
+        digest = self.rtk_digest("[--] Global hook: not found\n"
+                                 "[ok] Local hook: /fixture/hooks.json")
+        self.assertIn("- RTK: Codex hook configured locally; execution unverified", digest)
+
+    def test_reports_uncertain_rtk_hook_status_once_when_show_fails(self):
+        digest = self.rtk_digest(None)
+        self.assertEqual(digest.count("- RTK: installed; hook status uncertain"), 1)
+
+    def test_reports_uncertain_rtk_hook_status_when_show_output_is_unknown(self):
+        digest = self.rtk_digest("RTK config output changed")
+        self.assertEqual(digest.count("- RTK: installed; hook status uncertain"), 1)
+
+    def rtk_digest(self, show_output):
+        bindir = os.path.join(self.base, "rtk-bin")
+        os.makedirs(bindir)
+        executable = os.path.join(bindir, "rtk")
+        result = "" if show_output is None else f"printf '%s\\n' '{show_output}'\n"
+        with open(executable, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\n"
+                         "if [ \"$1\" = --version ]; then echo 'rtk 1.4.0'; exit 0; fi\n"
+                         "if [ \"$1\" = init ]; then\n"
+                         + result +
+                         ("exit 1\n" if show_output is None else "exit 0\n") +
+                         "fi\nexit 2\n")
+        os.chmod(executable, 0o755)
+        return self.run_hook(dict(PAYLOAD, cwd=self.project), self.project,
+                             env={"PATH": bindir + os.pathsep + os.environ["PATH"]})
 
     def test_reports_the_facts_phase_0_would_re_derive(self):
         digest = self.digest()
@@ -166,6 +221,38 @@ class PreflightTest(unittest.TestCase):
         with open(os.path.join(self.project, ".issue-flow.codex.json"), "w", encoding="utf-8") as handle:
             json.dump({"pluginVersion": "0.0.1"}, handle)
         self.assertIn(f"plugin version: {installed}, project last ran 0.0.1", self.digest())
+
+    def test_reports_the_saved_unattended_approval_and_run_length(self):
+        write_config(self.project, {"version": 1, "forge": {"type": "gitea"},
+                                    "unattended": {"approved": True, "approvedBy": "operator",
+                                                   "runLength": {"mode": "batches", "value": 1}}})
+        out = self.run_hook(dict(PAYLOAD, cwd=self.project), self.project,
+                            {"ISSUE_FLOW_UNATTENDED": "1"})
+        self.assertIn("- unattended: approved by operator; runLength batches=1", out)
+
+    def test_stops_in_preflight_for_a_boolean_run_count(self):
+        write_config(self.project, {"version": 1, "forge": {"type": "gitea"},
+                                    "unattended": {"approved": True, "approvedBy": "operator",
+                                                   "runLength": {"mode": "batches", "value": True}}})
+        out = self.run_hook(dict(PAYLOAD, cwd=self.project), self.project,
+                            {"ISSUE_FLOW_UNATTENDED": "1"})
+        self.assertIn("- unattended: STOP (runLength value must be a positive integer)", out)
+
+    def test_ignores_an_uncommitted_approval(self):
+        with open(os.path.join(self.project, ".issue-flow.json"), "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "unattended": {"approved": True, "approvedBy": "operator",
+                                                      "runLength": {"mode": "batches", "value": 1}}}, handle)
+        out = self.run_hook(dict(PAYLOAD, cwd=self.project), self.project,
+                            {"ISSUE_FLOW_UNATTENDED": "1"})
+        self.assertIn("- unattended: STOP (no approved profile is saved)", out)
+
+    def test_disables_unattended_preflight_for_zero(self):
+        write_config(self.project, {"version": 1, "forge": {"type": "gitea"},
+                                    "unattended": {"approved": True, "approvedBy": "operator",
+                                                   "runLength": {"mode": "batches", "value": 1}}})
+        out = self.run_hook(dict(PAYLOAD, cwd=self.project), self.project,
+                            {"ISSUE_FLOW_UNATTENDED": "0"})
+        self.assertNotIn("- unattended:", out)
 
     def test_reads_the_branch_model_from_the_spec_front_matter(self):
         specs = os.path.join(self.project, "docs", "specs")
@@ -215,9 +302,10 @@ class PreflightTest(unittest.TestCase):
         out = self.run_hook("{not json", self.project)
         self.assertTrue(out.startswith("issue-flow preflight: ran "))
 
-    def test_prints_only_the_ran_line_for_malformed_stdin_outside_a_project(self):
+    def test_reports_rtk_for_malformed_stdin_outside_a_project(self):
         out = self.run_hook("", self.not_a_repo())
-        self.assertEqual(out, f"issue-flow preflight: ran {self.installed()}")
+        self.assertTrue(out.startswith(f"issue-flow preflight: ran {self.installed()}"))
+        self.assertEqual(sum(line.startswith("- RTK:") for line in out.splitlines()), 1)
 
     def test_keeps_the_git_side_digest_when_the_config_is_unreadable(self):
         with open(os.path.join(self.project, ".issue-flow.json"), "w", encoding="utf-8") as handle:
@@ -280,6 +368,10 @@ class HooksFileTest(unittest.TestCase):
     def test_registers_the_preflight_hook_on_session_start(self):
         self.assertEqual(self.registrations()[("SessionStart", None)],
                          ['python3 "$PLUGIN_ROOT/hooks/preflight.py"'])
+
+    def test_registers_the_unattended_merge_guard_for_bash(self):
+        self.assertIn('python3 "$PLUGIN_ROOT/hooks/guard-unattended-merge.py"',
+                      self.registrations()[("PreToolUse", "Bash$")])
 
     def test_registers_the_spawn_guard_on_spawn_agent(self):
         self.assertEqual(self.registrations()[("PreToolUse", "spawn_agent$")],

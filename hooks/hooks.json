@@ -31,6 +31,19 @@
         ]
       },
       {
+        "matcher": "Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$PLUGIN_ROOT/hooks/guard-tracker-read.py\""
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$PLUGIN_ROOT/hooks/guard-unattended-merge.py\""
+          }
+        ]
+      },
+      {
         "matcher": "*",
         "hooks": [
           {

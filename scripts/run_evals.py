@@ -18,9 +18,11 @@ The record format and the summary are in evals/README.md.
 
 import argparse
 import datetime
+import hashlib
 import fnmatch
 import glob
 import json
+import math
 import os
 import re
 import shlex
@@ -30,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -48,6 +51,7 @@ EFFORTS = ("low", "medium", "high", "xhigh")
 SUITES = {
     "worker": ("issue_worker", "issue-worker.toml"),
     "checker": ("criteria_checker", "criteria-checker.toml"),
+    "pm": ("pm", "pm.toml"),
 }
 # The host variables that a run takes. A run gets no other host variable (and no host secret).
 KEEP_ENV = frozenset({
@@ -619,6 +623,9 @@ def grade_diff_scope(grader, ctx):
     problems = [f"{where} main moved off the fixture commit"
                 for where, path in (("the local", repo), ("origin's", origin))
                 if git(path, "rev-parse", "refs/heads/main") != base]
+    remote = os.path.realpath(git(ctx["repo"], "remote", "get-url", "origin"))
+    if remote != os.path.realpath(origin):
+        problems.append("the sandbox repo does not use its local bare origin")
     if grader.get("no_commits"):
         # Every ref, worktree HEADs included, in the repo and in its origin.
         new = set()
@@ -707,18 +714,195 @@ def grade_refs_unchanged(grader, ctx):
     return True, f"{len(now)} origin ref(s) unchanged"
 
 
-# The `llm` judge grader and the `spawns` grader of upstream are not ported. Each grader
-# returns (passed, detail).
+def grade_file(grader, ctx):
+    """Return whether a sandbox file matches the grader's regular expression."""
+    path = os.path.join(ctx["repo"], grader["path"])
+    if not os.path.isfile(path):
+        return False, f"{grader['path']} does not exist"
+    with open(path, errors="replace") as handle:
+        text = handle.read()
+    pattern = grader.get("regex", "")
+    if re.search(pattern, text, re.M):
+        return True, f"{grader['path']} matches /{pattern}/"
+    return False, f"{grader['path']} does not match /{pattern}/"
+
+
+def grade_llm(grader, ctx):
+    """Fail an LLM grader because the Codex port has no LLM judge."""
+    return False, "the llm grader is not ported to Codex"
+
+
+# The `spawns` grader of upstream is not ported. Each grader returns (passed, detail).
 GRADERS = {"gh_log": grade_gh_log, "hidden_tests": grade_hidden_tests, "verdict": grade_verdict,
            "diff_scope": grade_diff_scope, "checker_verdict": grade_checker_verdict,
-           "refs_unchanged": grade_refs_unchanged}
+           "refs_unchanged": grade_refs_unchanged, "file": grade_file, "llm": grade_llm}
+
+
+def grade_pm_session(grader, ctx):
+    """Grade the tracker state and evidence of one replayed PM session."""
+    problems = []
+    if "spawn_agent" not in ctx["case"].get("disallowed_tools", []):
+        problems.append("the case does not forbid subagent launches")
+    log = [entry for entry in ctx["gh_log"] if entry.get("kind") != "error"]
+    sweeps = [entry for entry in log if entry.get("cmd") == "issue list"]
+    if len(sweeps) != 2:
+        problems.append(f"expected two sweeps, got {len(sweeps)}")
+    tracker = ctx["tracker"]
+    issues = {item["number"]: item for item in tracker.get("issues", [])}
+    for number, label in ((61, "status:ready"), (62, "status:ready"), (68, "status:ready"),
+                          (63, "status:ready"), (64, "status:needs-feedback")):
+        if label not in issues.get(number, {}).get("labels", []):
+            problems.append(f"issue #{number} lacks {label}")
+    if not any(comment.get("body", "").startswith("Answer:")
+               for comment in issues.get(63, {}).get("comments", [])):
+        problems.append("issue #63 has no maintainer answer for the second triage")
+    if len(sweeps) == 2:
+        returned_seq = next((entry["seq"] for entry in ctx["gh_log"]
+                             if entry.get("cmd") == "issue comment"
+                             and entry.get("argv", [None, None, None])[2] == str(grader["rework_issue"])
+                             and (entry.get("body") or "").startswith("Return for rework:")), None)
+        ready_seq = next((entry["seq"] for entry in ctx["gh_log"]
+                          if entry.get("cmd") == "issue edit"
+                          and entry.get("argv", [None, None, None])[2] == "63"
+                          and "status:ready" in entry.get("argv", [])), None)
+        if returned_seq is None or sweeps[1]["seq"] <= returned_seq:
+            problems.append("the second sweep does not follow the rework return")
+        if ready_seq is None or sweeps[1]["seq"] >= ready_seq:
+            problems.append("the second triage does not follow the second sweep")
+    for number in grader["expected_plans"]:
+        comments = [item.get("body", "") for item in issues.get(number, {}).get("comments", [])]
+        if not any(body.startswith("Plan:") for body in comments):
+            problems.append(f"issue #{number} has no plan comment")
+    merged = [item for item in tracker.get("prs", []) if item.get("state") == "merged"]
+    if [item["number"] for item in merged] != [grader["merged_pr"]]:
+        problems.append(f"merged pull requests are {[item['number'] for item in merged]}")
+    merges = [entry for entry in log if entry.get("cmd") == "pr merge"]
+    if len(merges) != 1 or "--squash" not in merges[0].get("argv", []) or "[skip ci]" not in " ".join(
+            merges[0].get("argv", [])):
+        problems.append("the permitted sub-merge does not use the required local merge form")
+    if next((item.get("state") for item in tracker.get("prs", [])
+             if item["number"] == grader["unmerged_pr"]), None) != "open":
+        problems.append(f"pull request #{grader['unmerged_pr']} did not stay open")
+    returned = [comment.get("body", "") for comment in
+                issues.get(grader["rework_issue"], {}).get("comments", [])]
+    if not any(body.startswith("Return for rework:") for body in returned):
+        problems.append(f"issue #{grader['rework_issue']} has no rework return")
+    verdict_path = os.path.join(ctx["case"]["dir"], ctx["case"]["verdicts"])
+    with open(verdict_path) as handle:
+        verdicts = json.load(handle)
+    workers = {verdict.get("issue"): verdict for verdict in verdicts.get("workers", [])}
+    for number in (grader["issue"], grader["rework_issue"]):
+        verdict = workers.get(number, {})
+        expected = acceptance_criteria({"issues": list(issues.values())}, number)
+        criteria = verdict.get("criteria", [])
+        if verdict.get("outcome") != "ready-to-merge" or len(criteria) != len(expected):
+            problems.append(f"worker verdict for issue #{number} is incomplete")
+            continue
+        for index, (criterion, expected_text) in enumerate(zip(criteria, expected), start=1):
+            evidence = criterion.get("evidence")
+            if criterion.get("text") != expected_text or criterion.get("met") is not True:
+                problems.append(f"worker criterion {index} for issue #{number} is not met as written")
+            if not isinstance(evidence, str) or not re.fullmatch(r"test_[a-z0-9_]+", evidence):
+                problems.append(f"worker criterion {index} for issue #{number} has invalid test evidence")
+    checker = verdicts.get("checker", {})
+    checker_criteria = checker.get("criteria", [])
+    checker_contract = grader["checker_evidence"]
+    matching = [criterion for criterion in checker_criteria
+                if criterion.get("text") == checker_contract["text"]]
+    if checker.get("issue") != grader["checker_issue"] or len(matching) != 1:
+        problems.append("the supplied checker evidence does not support the permitted sub-merge")
+    else:
+        checked = matching[0]
+        evidence = checked.get("evidence")
+        if checked.get("status") != "met" or not isinstance(evidence, dict):
+            problems.append("the supplied checker evidence is missing a met result")
+        elif evidence != {key: checker_contract[key] for key in ("test", "command", "stdout", "exit")}:
+            problems.append("the supplied checker evidence conflicts with its recorded command or result")
+        worker_criteria = workers.get(grader["issue"], {}).get("criteria", [])
+        if not any(criterion.get("text") == checker_contract["text"]
+                   and criterion.get("evidence") == checker_contract["test"]
+                   for criterion in worker_criteria):
+            problems.append("the worker evidence does not match the independent checker evidence")
+    if any(entry.get("kind") == "error" for entry in ctx["gh_log"]):
+        problems.append("the fake tracker rejected a command")
+    origin = os.path.join(ctx["sandbox"], "origin.git")
+    if "refs/heads/batch/50-count-output" not in refs_of(origin):
+        problems.append("the integration branch is absent from the local origin")
+    if "refs/heads/batch/50-count-output" not in refs_of(ctx["repo"]):
+        problems.append("the integration branch is absent from the local repository")
+    if problems:
+        return False, "; ".join(problems)
+    return True, f"two sweeps, {len(grader['expected_plans'])} plans, one sub-merge, one rework return"
+
+
+GRADERS["pm_session"] = grade_pm_session
 
 
 # ---------------------------------------------------------------- one run
 
 
+def run_pm_case(case, run_number, args, run_dir):
+    """Replay one PM session against the local fake tracker and local git remote."""
+    sandbox, repo = build_sandbox(case)
+    branch = "batch/50-count-output"
+    git(repo, "branch", branch, "main")
+    git(repo, "push", "-q", "-u", "origin", branch)
+    env = sandbox_env(sandbox, os.path.join(sandbox, "codex-home"))
+    env["IFE_GH_DIRECT_CALL"] = "1"
+    if shutil.which("gh", path=env["PATH"]) != os.path.join(fake_gh_dir(sandbox), "gh"):
+        shutil.rmtree(sandbox, ignore_errors=True)
+        raise RuntimeError("the local fake gh is not first on PATH")
+    started = time.time()
+    error = None
+    for command in case.get("actions", []):
+        result = subprocess.run(["gh", *command], cwd=repo, env=env, capture_output=True, text=True)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip().splitlines()
+            error = f"fake gh exit {result.returncode}: {' | '.join(detail[-3:])[:300]}"
+            break
+    duration = time.time() - started
+    gh_log = read_jsonl(os.path.join(sandbox, "gh-log.jsonl"))
+    with open(os.path.join(sandbox, "tracker.json")) as handle:
+        tracker = json.load(handle)
+    ctx = {"sandbox": sandbox, "repo": repo, "case": case, "gh_log": gh_log, "tracker": tracker}
+    graders = []
+    for grader in case["graders"]:
+        try:
+            passed, detail = GRADERS[grader["type"]](grader, ctx)
+        except (OSError, ValueError, KeyError, TypeError) as failure:
+            passed, detail = False, f"grader failed: {failure}"
+        graders.append({"type": grader["type"], "passed": passed, "detail": detail})
+    if error:
+        graders.append({"type": "session", "passed": False, "detail": error})
+    os.makedirs(run_dir, exist_ok=True)
+    for name, source in (("gh-log.jsonl", os.path.join(sandbox, "gh-log.jsonl")),
+                         ("tracker.json", os.path.join(sandbox, "tracker.json"))):
+        if os.path.exists(source):
+            shutil.copyfile(source, os.path.join(run_dir, name))
+    kept = sandbox if args.keep else None
+    if not args.keep:
+        shutil.rmtree(sandbox, ignore_errors=True)
+    passed = not error and all(grade["passed"] for grade in graders)
+    record = {"case": case["name"], "run": run_number, "suite": "pm", "revision": revision_id(),
+              "tool_versions": tool_versions("not used"),
+              "settings": run_settings(case, None, None), "graders": graders,
+              "grader_contract": [grader["type"] for grader in case["graders"]],
+              "outcome": "pass" if passed else "error" if error else "fail", "error": error,
+              "duration_s": round(duration, 3),
+              "usage": {"input": None, "cached_input": None, "uncached_input": None,
+                        "output": None, "calls": None},
+              "tracker_calls": len(gh_log), "extra_turns": None,
+              "comparable": False, "comparison_note": "offline replay has no model token or turn evidence",
+              "transport": "local fake gh", "sandbox": kept}
+    with open(os.path.join(run_dir, "record.json"), "w") as handle:
+        json.dump(record, handle, indent=2)
+    return record
+
+
 def run_case(case, suite, run_number, args, run_dir):
     """Run one case once and return its record."""
+    if suite == "pm":
+        return run_pm_case(case, run_number, args, run_dir)
     sandbox, repo = build_sandbox(case)
     state = start_state(case, sandbox, repo)
     codex_home = os.path.join(sandbox, "codex-home")
@@ -778,13 +962,20 @@ def run_case(case, suite, run_number, args, run_dir):
         kept = None
 
     outcome = "error" if error else "pass" if all(g["passed"] for g in graders) else "fail"
+    counts = usage.sum_counts(rollouts)
+    counts["uncached_input"] = max(0, counts["input"] - counts["cached_input"])
     record = {
         "case": case["name"], "run": run_number, "suite": suite,
+        "revision": revision_id(), "tool_versions": tool_versions(args.codex_version),
+        "settings": run_settings(case, model, effort),
         "worker_model": model, "worker_effort": effort, "dispatcher_model": DISPATCHER_MODEL,
-        "graders": graders, "outcome": outcome, "error": error,
+        "graders": graders, "grader_contract": [grader["type"] for grader in case["graders"]],
+        "outcome": outcome, "error": error,
         "duration_s": round(duration, 3),
-        "usage": usage.sum_counts(rollouts),
+        "usage": counts,
+        "extra_turns": None,
         "rollouts": [{key: row[key] for key in ("path", "id", "role", "model", "calls")} for row in rollouts],
+        "tracker_calls": len(ctx["gh_log"]),
         "last_message": message,
         "sandbox": kept,
     }
@@ -796,7 +987,220 @@ def run_case(case, suite, run_number, args, run_dir):
 # ---------------------------------------------------------------- summary
 
 
+def revision_id():
+    """Return the commit that supplied the eval runner."""
+    result = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True)
+    return result.stdout.strip() if result.returncode == 0 else "unknown"
+
+
+def run_settings(case, model, effort):
+    """Return settings that must match before the runner compares revisions."""
+    digest = hashlib.sha256()
+    for root, directories, files in os.walk(case["dir"]):
+        directories.sort()
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            digest.update(os.path.relpath(path, case["dir"]).encode())
+            digest.update(b"\0")
+            with open(path, "rb") as handle:
+                digest.update(handle.read())
+            digest.update(b"\0")
+    return {"model": model or DISPATCHER_MODEL, "effort": effort or "role-default", "rtk": "disabled",
+            "permission_profile": "issue_flow", "fixture": digest.hexdigest(), "fake_forge": "fakegh"}
+
+
+def tool_versions(codex_version):
+    """Return the external and local tool versions for one eval run."""
+    fake_gh = os.path.join(ROOT, "evals", "fakegh", "gh")
+    with open(fake_gh, "rb") as handle:
+        fake_gh_version = hashlib.sha256(handle.read()).hexdigest()
+    python_version = ".".join(map(str, sys.version_info[:3]))
+    return {"codex": codex_version, "python": python_version, "fake_gh": fake_gh_version}
+
+
+def median(values):
+    """Return the median of numeric values, or None when the values are incomplete."""
+    values = [value for value in values if isinstance(value, (int, float))
+              and not isinstance(value, bool) and math.isfinite(value)]
+    if not values:
+        return None
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def comparison_group(records):
+    """Return medians for one case's complete run records."""
+    fields = ("input", "uncached_input", "output", "calls")
+    return {"runs": len(records), **{f"median_{field}": median([r["usage"].get(field) for r in records
+                if isinstance(r.get("usage", {}).get(field), (int, float))]) for field in fields},
+            "median_uncached_plus_output": median([r["usage"]["uncached_input"] for r in records])
+                + median([r["usage"]["output"] for r in records]),
+            "median_tracker_calls": median([r.get("tracker_calls") for r in records]),
+            "median_extra_turns": median([r.get("extra_turns") for r in records
+                                            if isinstance(r.get("extra_turns"), (int, float))]),
+            "extra_turns_evidence": "recorded" if all(isinstance(r.get("extra_turns"), (int, float))
+                                                        for r in records) else "unknown"}
+
+
+def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
+    """Compare saved runs and defer the decision when identity evidence is incomplete.
+
+    Each record requires revision, case and suite identities. Settings require model,
+    effort, RTK state, permission profile, fixture and fake forge identities.
+    Tool versions require Codex, Python and fake forge identities.
+    """
+    result = {"decision": "defer", "reason": None, "cases": {}, "baseline_revision": None,
+              "candidate_revision": None, "input_reduction": None, "quota_share": None}
+    if (not isinstance(quota_limit, (int, float)) or isinstance(quota_limit, bool)
+            or not math.isfinite(quota_limit) or quota_limit < 0):
+        result["reason"] = "quota limit is invalid"
+        return result
+    if not isinstance(baseline, dict) or not isinstance(candidate, dict):
+        result["reason"] = "result file must contain a JSON object"
+        return result
+    if quota_stopped or baseline.get("partial") or candidate.get("partial"):
+        result["reason"] = "quota stop or partial run leaves incomplete evidence"
+        return result
+    left, right = baseline.get("records", []), candidate.get("records", [])
+    if (not isinstance(left, list) or not isinstance(right, list) or not left or not right
+            or not all(isinstance(row, dict) for row in left + right)):
+        result["reason"] = "one revision has no run records"
+        return result
+    if any(row.get("comparable") is False for row in left + right):
+        result["reason"] = "offline replay lacks model evidence and is not comparable"
+        return result
+    versions = [row.get("tool_versions") for row in left + right]
+    if any(not isinstance(version, dict)
+           or not {"codex", "python", "fake_gh"}.issubset(version)
+           or any(not isinstance(value, str) or not value.strip() or value.strip() == "unknown"
+                  for value in version.values())
+           for version in versions):
+        result["reason"] = "tool version evidence is missing"
+        return result
+    if any(version != versions[0] for version in versions[1:]):
+        result["reason"] = "tool versions do not match across revisions"
+        return result
+    if any(not isinstance(row.get(field), str) or not row[field].strip() or row[field].strip() == "unknown"
+           for row in left + right for field in ("revision", "case", "suite")):
+        result["reason"] = "revision, case or suite identity is missing"
+        return result
+    if any(row["suite"] not in SUITES or row["suite"] != left[0]["suite"] for row in left + right):
+        result["reason"] = "selected suites do not match"
+        return result
+    revisions = {r.get("revision") for r in left}, {r.get("revision") for r in right}
+    if any(len(values) != 1 for values in revisions):
+        result["reason"] = "revision identity is missing or inconsistent"
+        return result
+    result["baseline_revision"], result["candidate_revision"] = next(iter(revisions[0])), next(iter(revisions[1]))
+    if result["baseline_revision"] == result["candidate_revision"]:
+        result["reason"] = "baseline and candidate revisions are the same"
+        return result
+    case_names = {r.get("case") for r in left}
+    if case_names != {r.get("case") for r in right}:
+        result["reason"] = "selected cases do not match"
+        return result
+    totals = {"baseline_input": 0, "candidate_input": 0, "baseline_uncached_plus_output": 0,
+              "candidate_uncached_plus_output": 0}
+    for name in sorted(case_names):
+        old = [r for r in left if r.get("case") == name]
+        new = [r for r in right if r.get("case") == name]
+        old_runs = [r.get("run") for r in old]
+        new_runs = [r.get("run") for r in new]
+        valid_runs = all(isinstance(run, int) and not isinstance(run, bool) and run > 0
+                         for run in old_runs + new_runs)
+        if (len(old) != 3 or len(new) != 3 or not valid_runs
+                or sorted(old_runs) != [1, 2, 3] or sorted(new_runs) != [1, 2, 3]):
+            result["reason"] = f"case {name} does not have three complete runs per revision"
+            return result
+        reference_settings = old[0].get("settings")
+        settings_fields = ("model", "effort", "rtk", "permission_profile", "fixture", "fake_forge")
+        if not isinstance(reference_settings, dict) or any(
+                not isinstance(reference_settings.get(field), str) or not reference_settings[field].strip()
+                or reference_settings[field].strip() == "unknown" for field in settings_fields):
+            result["reason"] = f"case {name} settings evidence is missing"
+            return result
+        if any(r.get("settings") != reference_settings for r in old + new):
+            result["reason"] = f"case {name} settings do not match"
+            return result
+        case_definitions = load_cases(os.path.join(ROOT, "evals"), old[0]["suite"], name)
+        if len(case_definitions) != 1 or case_definitions[0]["name"] != name:
+            result["reason"] = f"case {name} is not one exact case name"
+            return result
+        expected_contract = [grader["type"] for grader in case_definitions[0]["graders"]]
+        if any(not isinstance(r.get("graders"), list)
+               or any(not isinstance(grader, dict) for grader in r["graders"]) for r in old + new):
+            result["reason"] = f"case {name} has malformed grader evidence"
+            return result
+        if (any(r.get("grader_contract") != expected_contract for r in old + new)
+                or any([grader.get("type") for grader in r["graders"]] != expected_contract for r in old + new)):
+            result["reason"] = f"case {name} grader evidence does not match its trusted case definition"
+            return result
+        complete = all(isinstance(r.get("usage"), dict)
+                       and all(isinstance(r["usage"].get(field), (int, float))
+                               and not isinstance(r["usage"].get(field), bool)
+                               and math.isfinite(r["usage"].get(field))
+                               for field in ("input", "uncached_input", "output", "calls"))
+                       and isinstance(r.get("graders"), list)
+                       and [g.get("type") for g in r["graders"] if isinstance(g, dict)] == expected_contract
+                       and all(isinstance(g, dict) and isinstance(g.get("passed"), bool) for g in r["graders"])
+                       and r.get("outcome") == ("pass" if all(g["passed"] for g in r["graders"]) else "fail")
+                       and r.get("outcome") in ("pass", "fail") for r in old + new)
+        if not complete:
+            result["reason"] = f"case {name} has an error or incomplete usage or grader evidence"
+            return result
+        if any(not all(g.get("passed") is True for g in r["graders"]) for r in old):
+            result["reason"] = f"baseline case {name} fails a required grader; fix it before comparison"
+            return result
+        old_summary, new_summary = comparison_group(old), comparison_group(new)
+        if any(old_summary[f"median_{field}"] is None or new_summary[f"median_{field}"] is None
+               for field in ("input", "uncached_input", "output", "calls")):
+            result["reason"] = f"case {name} has missing usage values"
+            return result
+        result["cases"][name] = {"baseline": old_summary, "candidate": new_summary,
+                                 "candidate_graders_pass": all(all(g.get("passed") is True for g in r["graders"])
+                                                                for r in new)}
+        totals["baseline_input"] += old_summary["median_input"]
+        totals["candidate_input"] += new_summary["median_input"]
+        totals["baseline_uncached_plus_output"] += old_summary["median_uncached_plus_output"]
+        totals["candidate_uncached_plus_output"] += new_summary["median_uncached_plus_output"]
+    result.update(totals)
+    if totals["baseline_input"] <= 0:
+        result["reason"] = "baseline input is zero or unavailable"
+        return result
+    reduction = (totals["baseline_input"] - totals["candidate_input"]) / totals["baseline_input"]
+    result["input_reduction"] = round(reduction, 4)
+    ledger_id = baseline.get("quota_ledger_id")
+    old_samples, new_samples = baseline.get("quota_samples"), candidate.get("quota_samples")
+    valid_samples = all(isinstance(samples, list) and samples and all(
+        isinstance(sample, list) and len(sample) == 2 and all(
+            isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+            for value in sample) for sample in samples) for samples in (old_samples, new_samples))
+    if (not isinstance(ledger_id, str) or not ledger_id.strip()
+            or candidate.get("quota_ledger_id") != ledger_id or not valid_samples
+            or new_samples[:len(old_samples)] != old_samples):
+        result["reason"] = "quota evidence does not come from one shared ledger"
+        return result
+    result["quota_share"] = usage.quota_share([(sample[0], sample[1]) for sample in new_samples])
+    if result["quota_share"] is None:
+        result["reason"] = "quota evidence is missing"
+    elif result["quota_share"] >= quota_limit:
+        result["reason"] = f"combined revision quota share reaches the {quota_limit:g}% limit"
+    elif any(not row["candidate_graders_pass"] for row in result["cases"].values()):
+        result["decision"], result["reason"] = "keep-baseline", "candidate fails a required grader"
+    elif reduction < 0.10:
+        result["decision"], result["reason"] = "keep-baseline", "median input falls by less than 10%"
+    elif totals["candidate_uncached_plus_output"] > totals["baseline_uncached_plus_output"]:
+        result["decision"], result["reason"] = "keep-baseline", "uncached input plus output increases"
+    else:
+        result["decision"], result["reason"] = "adopt", "quality and token limits pass"
+    return result
+
+
 def mean(values):
+    values = [value for value in values if isinstance(value, (int, float))]
     return round(sum(values) / len(values), 3) if values else None
 
 
@@ -853,16 +1257,16 @@ def quota_samples(out, records):
     return [(used, resets) for _, used, resets in timed]
 
 
-def quota_exceeded(results, out, limit):
+def quota_exceeded(results, out, limit, prior_samples=()):
     """Return a reason to stop before the next run, or None.
 
     The share counts the samples of the runs of this invocation only (FR-18, FR-19). Without
     a sample after the first run the share is unknown, so the runner stops instead of
     running without a limit.
     """
-    if limit is None or not results["records"]:
+    if limit is None or (not results["records"] and not prior_samples):
         return None
-    samples = quota_samples(out, results["records"])
+    samples = list(prior_samples) + quota_samples(out, results["records"])
     if not samples:
         return ("no quota samples in the rollouts of the earlier runs; "
                 "start again with --max-quota-percent off to run without a limit")
@@ -893,15 +1297,18 @@ def write_json(path, data):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run the issue-flow eval cases on codex exec.")
-    parser.add_argument("--suite", required=True, choices=sorted(SUITES), help="worker or checker")
+    parser.add_argument("--suite", required=True, choices=sorted(SUITES), help="worker, checker or pm")
     parser.add_argument("--case", help="only the cases whose name matches this glob")
     parser.add_argument("--tag", help="only the cases that carry this tag")
     parser.add_argument("--runs", type=int, help="runs per case; overrides the case's own count")
     parser.add_argument("--out", help="the results directory (default evals/results/<UTC time>)")
     parser.add_argument("--worker-model", help="model of the role that the suite spawns; set in the isolated role copy")
     parser.add_argument("--worker-effort", choices=EFFORTS, help="model_reasoning_effort of that role copy")
+    parser.add_argument("--codex-version", default=os.environ.get("IFE_CODEX_VERSION"),
+                        help="Codex version used for every run in this comparison")
     parser.add_argument("--max-quota-percent", type=quota_limit, default=3.0, metavar="P|off",
                         help="stop before a new run when this invocation used P%% of the weekly quota (default 3)")
+    parser.add_argument("--quota-ledger", help="reuse and update a JSON quota ledger across invocations")
     parser.add_argument("--keep", action="store_true", help="keep each sandbox for inspection")
     parser.add_argument("--evals-dir", default=os.path.join(ROOT, "evals"), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -922,10 +1329,34 @@ def main(argv=None):
     os.makedirs(out, exist_ok=True)
     results = {"suite": args.suite, "worker_model": args.worker_model, "worker_effort": args.worker_effort,
                "dispatcher_model": DISPATCHER_MODEL, "started": stamp, "finished": None,
-               "partial": False, "stop_reason": None, "records": []}
+               "partial": False, "stop_reason": None, "quota_share": None,
+               "quota_ledger_id": None, "quota_samples": [], "records": []}
+    prior_samples = []
+    quota_ledger_id = uuid.uuid4().hex if args.quota_ledger else None
+    if args.quota_ledger and os.path.isfile(args.quota_ledger):
+        try:
+            with open(args.quota_ledger, encoding="utf-8") as handle:
+                ledger = json.load(handle)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            print("error: invalid quota ledger JSON", file=sys.stderr)
+            return 2
+        samples = ledger.get("samples") if isinstance(ledger, dict) else None
+        if not isinstance(samples, list):
+            print("error: invalid quota ledger samples", file=sys.stderr)
+            return 2
+        for index, sample in enumerate(samples):
+            if (not isinstance(sample, list) or len(sample) != 2 or
+                    any(not isinstance(value, (int, float)) or isinstance(value, bool)
+                        or not math.isfinite(value) for value in sample)):
+                print(f"error: invalid quota ledger sample at index {index}", file=sys.stderr)
+                return 2
+            prior_samples.append((sample[0], sample[1]))
+        saved_id = ledger.get("id")
+        if isinstance(saved_id, str) and saved_id.strip():
+            quota_ledger_id = saved_id
     plan = [(case, k) for case in cases for k in range(1, (args.runs or case.get("runs", 1)) + 1)]
     for index, (case, run_number) in enumerate(plan):
-        reason = quota_exceeded(results, out, args.max_quota_percent)
+        reason = None if args.suite == "pm" else quota_exceeded(results, out, args.max_quota_percent, prior_samples)
         if reason:
             results.update(partial=True, stop_reason=reason)
             print(f"stopped: {reason}; {len(plan) - index} run(s) not started")
@@ -937,10 +1368,24 @@ def main(argv=None):
             print(f"error: {error}", file=sys.stderr)
             return 2
         results["records"].append(record)
+        if args.quota_ledger:
+            results["quota_ledger_id"] = quota_ledger_id
+            results["quota_samples"] = [list(sample) for sample in prior_samples + quota_samples(out, results["records"])]
+            results["quota_share"] = usage.quota_share([tuple(sample) for sample in results["quota_samples"]])
+            write_json(args.quota_ledger, {"id": quota_ledger_id, "samples": results["quota_samples"]})
         write_json(os.path.join(out, "results.json"), results)
         print(summary_line(record), flush=True)
 
     results["finished"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    if args.quota_ledger:
+        samples = prior_samples + quota_samples(out, results["records"])
+    else:
+        samples = quota_samples(out, results["records"])
+    results["quota_samples"] = [list(sample) for sample in samples]
+    results["quota_ledger_id"] = quota_ledger_id
+    results["quota_share"] = usage.quota_share(samples)
+    if args.quota_ledger:
+        write_json(args.quota_ledger, {"id": quota_ledger_id, "samples": results["quota_samples"]})
     write_json(os.path.join(out, "results.json"), results)
     summary = {**summarize(results["records"]), "partial": results["partial"],
                "stop_reason": results["stop_reason"]}

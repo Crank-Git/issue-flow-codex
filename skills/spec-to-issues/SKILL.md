@@ -77,8 +77,10 @@ resolved in [../../references/forge.md](../../references/forge.md).
   documents.
 - **Dedup check — on ids, not titles.** Every issue this skill creates carries a marker
   naming its feature id: `<!-- spec:<slug> feature:<feature-id> -->`. Search existing
-  issue bodies for that marker before creating anything (`forge.issue.list` filtered on
-  `feature:<id>` in the body, plus a title search as a secondary signal). Titles get
+  issue bodies with `forge.text.read` before creating anything. Use `forge.issue.list` for
+  metadata only; do not read body text from list results. Filter accepted text on
+  `feature:<id>` in the body, plus a title search as a secondary signal. If the reader
+  withholds text, do not treat that issue as a duplicate. Report it to the user. Titles get
   renamed between planning waves; ids do not, which is why they are the dedup key.
   **`feature:none` is a reserved marker value, never a feature id.** The PM writes it on
   a `type:spec-update` issue for a divergence that belongs to `spec.md` itself rather
@@ -116,8 +118,11 @@ unit of *engineering*, not a heading in the spec:
 
 Survey the spec and issue coverage with `explorer` agents when a free thread slot is
 available. Use `spawn_agent` with `agent_type: "explorer"`, `fork_turns: "none"`,
-`model: "gpt-6-luna"`, and `task_name: "survey_<k>"` (`<k>` counts from 1). Check `list_agents` before each spawn. If no slot is free,
+`task_name: "survey_<k>"` (`<k>` counts from 1). Check `list_agents` before each spawn. If no slot is free,
 survey in your current thread.
+For each survey, default to `model: "gpt-6-luna"` and `reasoning_effort: "medium"`.
+Apply `explorerModel` and `explorerEffort` from the project's `.issue-flow.codex.json` when present.
+An explicit operator choice for this survey takes precedence.
 
 Show the user a compact table first — epics, derived sub-issue titles and counts, ready
 vs needs-feedback, detected dependencies, FR coverage — and ask in a plain-text message

@@ -45,7 +45,7 @@ and the gate rules stay as upstream wrote them. Only the harness calls change.
 - FR-worker-dispatch-15 — The worker returns `blocked` without work when the `worktree` path does not exist or is not on the brief's branch.
 - FR-worker-dispatch-16 — The PM calls `list_agents` before each spawn and spawns only when a thread slot is free.
 - FR-worker-dispatch-17 — The PM comments `worker launched: <task_name>` on the issue at launch.
-- FR-worker-dispatch-18 — The PM spawns each locate subagent with `agent_type: "explorer"`, `fork_turns: "none"`, and model `gpt-6-luna`.
+- FR-worker-dispatch-18 — The PM spawns each locate subagent with `agent_type: "explorer"` and `fork_turns: "none"`. It uses `explorerModel` and `explorerEffort`, which default to `gpt-6-luna` and `medium`.
 
 ### Wait and verdicts
 

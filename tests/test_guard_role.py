@@ -89,6 +89,12 @@ class RoleGuardTest(unittest.TestCase):
     def test_denies_apply_patch_for_code_auditor(self):
         self.assertDenied(patch("code_auditor", "note.txt"), "code_auditor", "apply_patch")
 
+    def test_denies_role_blocked_commands_with_and_without_rtk(self):
+        for prefix in ("", "rtk "):
+            with self.subTest(prefix=prefix):
+                self.assertDenied(bash("code_auditor", prefix + "gh issue view 7 --json body"),
+                                  "code_auditor", "gh issue")
+
     def test_denies_issue_worker_patch_outside_the_worktrees_by_absolute_path(self):
         self.assertDenied(OUTSIDE, "worktree", "/home/user/project/README.md")
 

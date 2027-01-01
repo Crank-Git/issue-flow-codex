@@ -38,6 +38,7 @@ environment at session start.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -181,6 +182,31 @@ def plugin_version():
         return None
 
 
+def rtk_lines():
+    """Report RTK installation and Codex hook evidence without changing configuration."""
+    executable = shutil.which("rtk")
+    if not executable:
+        return ["- RTK: not installed"]
+    try:
+        version = subprocess.run([executable, "--version"], capture_output=True,
+                                 text=True, timeout=3)
+        if version.returncode:
+            return ["- RTK: installed; hook status uncertain"]
+        show = subprocess.run([executable, "init", "--codex", "--show"],
+                              capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return ["- RTK: installed; hook status uncertain"]
+    if show.returncode:
+        return ["- RTK: installed; hook status uncertain"]
+    if not all(f"{scope} hook:" in show.stdout for scope in ("Global", "Local")):
+        return ["- RTK: installed; hook status uncertain"]
+    scopes = [label for scope, label in (("Global", "globally"), ("Local", "locally"))
+              if f"[ok] {scope} hook:" in show.stdout]
+    if scopes:
+        return [f"- RTK: Codex hook configured {' and '.join(scopes)}; execution unverified"]
+    return ["- RTK: installed; Codex hook not configured"]
+
+
 def version_line(root):
     """Report drift from the version that the Codex config records."""
     current = plugin_version()
@@ -206,6 +232,46 @@ def version_line(root):
         "the current option tables: ask about any field the saved file lacks instead "
         "of silently defaulting it, then stamp the new version."
     )
+
+
+def unattended_line(config):
+    """Report saved approval only when the scheduler enables unattended work."""
+    setting = os.environ.get("ISSUE_FLOW_UNATTENDED", "")
+    if not setting or setting == "0":
+        return None
+    profile = config.get("unattended")
+    if not isinstance(profile, dict):
+        return "- unattended: STOP (no approved profile is saved)"
+    if profile.get("approved") is not True:
+        return "- unattended: STOP (operator approval is missing)"
+    approver = profile.get("approvedBy")
+    if not isinstance(approver, str) or not approver.strip():
+        return "- unattended: STOP (approvedBy is blank)"
+    run_length = profile.get("runLength")
+    if not isinstance(run_length, dict):
+        return "- unattended: STOP (runLength is missing)"
+    mode = run_length.get("mode")
+    if not isinstance(mode, str) or mode not in {"backlog", "open", "issues", "batches"}:
+        return "- unattended: STOP (runLength mode is invalid)"
+    if mode in {"issues", "batches"}:
+        value = run_length.get("value")
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            return "- unattended: STOP (runLength value must be a positive integer)"
+        limit = f"{mode}={value}"
+    else:
+        limit = mode
+    return f"- unattended: approved by {approver.strip()}; runLength {limit}"
+
+
+def committed_config(root):
+    """Return the committed project configuration, or an empty value on failure."""
+    try:
+        result = subprocess.run(["git", "show", "HEAD:.issue-flow.json"], cwd=root,
+                                capture_output=True, text=True, timeout=3)
+        config = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        config = None
+    return config if isinstance(config, dict) else {}
 
 
 def gh_json(root, args):
@@ -294,7 +360,13 @@ def digest(cwd, source):
     if not config_path or not os.path.isfile(config_path):
         # A first run has no config yet. The `ran` line must still appear, or the PM
         # reads the silence as "hooks not trusted". No fetch and no forge call here.
-        return "\n".join(ran_lines(source) + ([TRUNCATED_LINE] if _truncated else []))
+        lines = ran_lines(source)
+        lines.extend(rtk_lines())
+        if os.environ.get("ISSUE_FLOW_UNATTENDED", "") not in {"", "0"}:
+            lines.append("- unattended: STOP (no committed .issue-flow.json)")
+        if _truncated:
+            lines.append(TRUNCATED_LINE)
+        return "\n".join(lines)
     try:
         with open(config_path, encoding="utf-8") as handle:
             config = json.load(handle)
@@ -305,6 +377,14 @@ def digest(cwd, source):
 
     lines = ran_lines(source)
     lines.append("issue-flow preflight (mechanical facts, gathered by the SessionStart hook):")
+    lines.extend(rtk_lines())
+
+    unattended_enabled = bool(os.environ.get("ISSUE_FLOW_UNATTENDED", "") not in {"", "0"})
+    unattended = unattended_line(committed_config(root) if unattended_enabled else config)
+    if unattended:
+        lines.append(unattended)
+        if unattended.startswith("- unattended: STOP"):
+            return "\n".join(lines)
 
     drift = version_line(root)
     if drift:

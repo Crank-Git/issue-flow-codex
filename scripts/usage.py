@@ -143,18 +143,25 @@ def read_rollout(path):
     """Return the summary of one rollout file.
 
     Keys: path, id, session_id, cwd, role, agent_path, model, calls, input, cached_input,
-    output, reasoning, samples [(time, used_percent, resets_at)], last_time, skipped.
+    output, reasoning, compactions, worker_checkpoints, samples [(time, used_percent, resets_at)],
+    last_time, skipped.
     """
     records, skipped = read_jsonl(path)
     row = {"path": str(path), "id": None, "session_id": None, "cwd": None, "role": "root",
            "agent_path": None, "model": None, "samples": [], "last_time": None,
-           "skipped": skipped, "calls": 0, **{name: 0 for name, _ in TOTAL_FIELDS}}
+           "skipped": skipped, "calls": 0, "compactions": None, "worker_checkpoints": 0,
+           **{name: 0 for name, _ in TOTAL_FIELDS}}
     previous = None
+    compactions = 0
+    checkpoint_ids = set()
     for record in records:
         stamp = parse_time(record.get("timestamp"))
         if stamp is not None and (row["last_time"] is None or stamp > row["last_time"]):
             row["last_time"] = stamp
         payload = record.get("payload")
+        if record.get("type") == "compacted":
+            compactions += 1
+            continue
         if not isinstance(payload, dict):
             continue
         if record.get("type") == "session_meta" and row["id"] is None:
@@ -177,6 +184,27 @@ def read_rollout(path):
                 previous = totals
             for name, key in TOTAL_FIELDS:
                 row[name] = totals.get(key) or 0
+        elif record.get("type") == "response_item" and payload.get("type") == "message":
+            if (payload.get("role") != "assistant" or payload.get("status") != "completed"
+                    or payload.get("phase") != "final_answer"):
+                continue
+            message_id = payload.get("id")
+            content = payload.get("content")
+            if not isinstance(message_id, str) or not isinstance(content, list):
+                continue
+            text_items = [item.get("text") for item in content
+                          if isinstance(item, dict) and item.get("type") == "output_text"]
+            if len(text_items) != 1 or not isinstance(text_items[0], str):
+                continue
+            try:
+                verdict = json.loads(text_items[0])
+            except ValueError:
+                continue
+            if isinstance(verdict, dict) and verdict.get("outcome") == "checkpoint":
+                checkpoint_ids.add(message_id)
+    if compactions:
+        row["compactions"] = compactions
+    row["worker_checkpoints"] = len(checkpoint_ids)
     return row
 
 
@@ -220,20 +248,34 @@ def build_report(rollouts, since=None):
     """Return the usage report for `rollouts`.
 
     The shape is the `--json` contract:
-    {threads: [{role, agent_path, id, model, calls, input, cached_input, output, reasoning}],
-     by_role: [{role, threads, calls, input, cached_input, output, reasoning}],
-     totals: {threads, calls, input, cached_input, output, reasoning, skipped_lines},
+    {threads: [{role, agent_path, id, model, calls, input, cached_input, output, reasoning,
+                compactions, worker_checkpoints}],
+     by_role: [{role, threads, calls, input, cached_input, output, reasoning,
+                compactions, worker_checkpoints}],
+     totals: {threads, calls, input, cached_input, output, reasoning, skipped_lines,
+              compactions, worker_checkpoints},
      quota: {share}}
     `since` limits the quota samples. The thread totals stay cumulative.
     """
     ordered = sorted(rollouts, key=lambda r: (r["role"] != "root", str(r["agent_path"]), str(r["id"])))
     threads = [{"role": r["role"], "agent_path": r["agent_path"], "id": r["id"], "model": r["model"],
-                **{field: r[field] for field in COUNT_FIELDS}} for r in ordered]
+                **{field: r[field] for field in COUNT_FIELDS},
+                "uncached_input": max(0, r["input"] - r["cached_input"]),
+                "compactions": r["compactions"], "worker_checkpoints": r["worker_checkpoints"]}
+               for r in ordered]
     groups = collections.OrderedDict()
     for thread in threads:
         groups.setdefault(thread["role"], []).append(thread)
-    by_role = [{"role": role, "threads": len(rows), **sum_counts(rows)} for role, rows in groups.items()]
-    totals = {"threads": len(threads), **sum_counts(threads), "skipped_lines": sum(r["skipped"] for r in rollouts)}
+    by_role = [{"role": role, "threads": len(rows), **sum_counts(rows),
+                "uncached_input": sum(row["uncached_input"] for row in rows),
+                "compactions": sum_known(row["compactions"] for row in rows),
+                "worker_checkpoints": sum(row["worker_checkpoints"] for row in rows)}
+               for role, rows in groups.items()]
+    totals = {"threads": len(threads), **sum_counts(threads),
+              "uncached_input": sum(row["uncached_input"] for row in threads),
+              "skipped_lines": sum(r["skipped"] for r in rollouts),
+              "compactions": sum_known(r["compactions"] for r in rollouts),
+              "worker_checkpoints": sum(r["worker_checkpoints"] for r in rollouts)}
     samples = sorted(
         (s for r in rollouts if r["role"] == "root" for s in r["samples"]
          if since is None or (s[0] is not None and s[0] >= since)),
@@ -243,19 +285,32 @@ def build_report(rollouts, since=None):
             "quota": {"share": quota_share([(used, resets) for _, used, resets in samples])}}
 
 
+def sum_known(values):
+    """Return the sum when every input has evidence, or None when one is unknown."""
+    values = list(values)
+    return None if any(value is None for value in values) else sum(values)
+
+
 def format_table(report):
     """Return the report as a plain-text table."""
-    headers = ["role", "agent_path", "model", "calls", "input", "cached_input", "output", "reasoning"]
+    headers = ["role", "agent_path", "model", "calls", "input", "cached_input", "uncached_input", "output", "reasoning", "compactions", "checkpoints"]
     lines = [headers]
     for thread in report["threads"]:
         lines.append([thread["role"], thread["agent_path"] or "", thread["model"] or ""]
-                     + [thread[f] for f in COUNT_FIELDS])
+                     + [thread[f] for f in ("calls", "input", "cached_input")]
+                     + [thread["uncached_input"], thread["output"], thread["reasoning"]])
+        lines[-1].extend([thread["compactions"], thread["worker_checkpoints"]])
     lines.append([""] * len(headers))
     for group in report["by_role"]:
-        lines.append([group["role"], f"{group['threads']} thread(s)", ""] + [group[f] for f in COUNT_FIELDS])
+        lines.append([group["role"], f"{group['threads']} thread(s)", ""]
+                     + [group[f] for f in ("calls", "input", "cached_input")]
+                     + [group["uncached_input"], group["output"], group["reasoning"]])
+        lines[-1].extend([group["compactions"], group["worker_checkpoints"]])
     totals = report["totals"]
-    lines.append(["TOTAL", "", ""] + [totals[f] for f in COUNT_FIELDS])
-    cells = [[str(cell) for cell in line] for line in lines]
+    lines.append(["TOTAL", "", ""] + [totals[f] for f in ("calls", "input", "cached_input")]
+                 + [totals["uncached_input"], totals["output"], totals["reasoning"],
+                    totals["compactions"], totals["worker_checkpoints"]])
+    cells = [["unknown" if cell is None else str(cell) for cell in line] for line in lines]
     widths = [max(len(line[i]) for line in cells) for i in range(len(headers))]
     out = []
     for line in cells:

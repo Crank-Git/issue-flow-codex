@@ -128,12 +128,13 @@ def cmd_import_evals(root, repository, tag):
             for file in sorted(p for p in (clone / source).rglob("*") if p.is_file()):
                 path = file.relative_to(clone).as_posix()
                 if path in known:
-                    raise SyncError(f"the lock already has an entry for {path}")
+                    continue
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(file, target)
                 entries.append({"path": path, "mode": "verbatim", "upstream_sha256": sha256(file),
                                 "notes": "Upstream eval file.", "upstream_path": path})
+                known.add(path)
     (root / LOCK).write_text(serialize_lock(lock["repository"], tag, commit, entries),
                              encoding="utf-8")
 

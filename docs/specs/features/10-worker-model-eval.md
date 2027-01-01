@@ -70,7 +70,7 @@ This feature is `port-only`. The upstream evals live outside the plugin director
 - FR-worker-model-eval-24 — The results go to `evals/candidates/<issue>-worker-model/<suite>-<model>/`, committed.
 - FR-worker-model-eval-25 — `evals/BASELINE.md` states, for each model: the hidden-test pass rate, the mean input tokens, the mean output tokens, and the cases that failed.
 - FR-worker-model-eval-26 — The operator decides the default `workerModel` at the batch gate of Epic 9. The spec records the decision in the `Models` table and the `Changelog`.
-- FR-worker-model-eval-27 — When the operator chooses `gpt-6-luna`, the default escalation becomes `gpt-6.1-sol` at effort `medium` (Feature 08).
+- FR-worker-model-eval-27 — When the operator chooses `gpt-6-luna`, the original evaluation rule selects `gpt-6.1-sol` at effort `medium`. The 2027-01-01 operator decision replaces that default (Feature 08).
 - FR-worker-model-eval-28 — When the checker pass rate on the checker suite is below 100%, the epic gate records a question for the operator about the checker model.
 
 ## User flows

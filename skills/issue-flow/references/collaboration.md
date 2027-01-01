@@ -49,6 +49,7 @@ Rules:
 - **Re-read the body immediately before every edit**, replace only the text between your
   own markers, and write the rest back byte-for-byte. Never `--body` a whole issue from
   memory — a human note added since your last read would vanish.
+- Use `forge.text.raw` for that read. If it fails, keep the body and its markers intact.
 - If your markers are missing (first write, or someone removed them), append your block
   at the end rather than replacing the body.
 - If the body changed between your read and your write, re-read and re-apply.
@@ -64,11 +65,11 @@ sweep) and keep it in your status-issue block so it survives a restart.
 forge.issue.list.since <LAST_SWEEP>
 forge.pr.list.since <LAST_SWEEP>
 # then, only for those numbers:
-forge.issue.view <n>
-forge.pr.view <n>
+forge.text.read <n>
 ```
 
-Fetch comments **only** for items the search returned — never sweep the whole tracker.
+Read text **only** for items the search returned — never sweep the whole tracker. Use
+`forge.text.read` so the reader filters comments and reviews by author permission.
 Delegate the read to a subagent when a thread is long; the PM wants the decision, not
 the transcript.
 

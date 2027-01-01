@@ -61,6 +61,57 @@ class PlannerHandoffTextTest(unittest.TestCase):
         self.assertIn(".codex/config.toml", phase_three)
         self.assertNotIn("permissions.allow", phase_three)
 
+    def test_unattended_loop_stops_at_review_and_recovers_human_merges(self):
+        text = (SKILL_DIR / "SKILL.md").read_text()
+        unattended = section("SKILL.md", "# Unattended run", "# Phase 0")
+        self.assertIn("No line or `STOP`: make no tracker or branch change", unattended)
+        self.assertIn("Leave every PR into dev or live open for review", unattended)
+        self.assertIn("complete the remaining steps for a human merge once", unattended)
+        self.assertIn("finish its remaining tracker and run-count steps once", text)
+
+    def test_batch_gate_proposes_checks_for_repeated_rework_defects(self):
+        gate = section("SKILL.md", "### C2 — Batch gate", "**Promotion to live**")
+        self.assertIn("the ten batches that closed before it", gate)
+        self.assertIn("quote both comments", gate)
+        self.assertIn("Do not add the check before approval", gate)
+        self.assertIn("default rules", gate)
+        self.assertIn("eleventh earlier batch does not qualify", gate)
+
+    def test_deploy_failure_offers_hotfix_and_gated_revert(self):
+        deploy = section("SKILL.md", "### Deploy failed", "## Stage E")
+        self.assertIn("prepare a revert pull request", deploy)
+        self.assertIn("conflict", deploy)
+        self.assertIn("explicit choice", deploy)
+        self.assertIn("status:deploy-failed", deploy)
+
+    def test_revert_steps_preserve_the_deployment_failure_signal(self):
+        text = (SKILL_DIR / "references" / "deploy.md").read_text()
+        revert = text.split("## Revert a merge that broke a deploy", 1)[1].split(
+            "## Starting a deploy", 1)[0]
+        self.assertIn("git -C <worktree-path> revert -m 1", revert)
+        self.assertIn("For a squash merge, run", revert)
+        self.assertIn("worktree.py remove", revert)
+        self.assertIn("revert --abort", revert)
+        self.assertIn("If the revert conflicts", revert)
+        self.assertIn("If the cause is external", revert)
+        self.assertIn("`status:deploy-failed` on the tracking issue", revert)
+        self.assertIn("deployment passes verification", revert)
+
+    def test_records_defect_rework_without_recording_conflicts_or_refusals(self):
+        rework = section("SKILL.md", "  **Anything that goes back to the worker**",
+                         "  **Escalation.**")
+        self.assertIn("rework: #<n>, <defect type>", rework)
+        self.assertIn("Do not record a conflict as rework", rework)
+        self.assertIn("Do not record a permission refusal as rework", rework)
+
+    def test_unattended_profile_uses_committed_config_and_valid_run_length(self):
+        text = (SKILL_DIR / "references" / "session-config.md").read_text()
+        profile = text.split("## unattended runs", 1)[1].split("## deploy", 1)[0]
+        self.assertIn("committed `.issue-flow.json`", profile)
+        self.assertIn("approvedBy` must contain a nonblank login", profile)
+        self.assertIn("positive integer `value`", profile)
+        self.assertIn("never prompts or changes configuration", profile)
+
     def test_worker_brief_passes_project_rule_paths(self):
         root = Path(__file__).resolve().parent.parent
         text = "\n".join(path.read_text() for path in (
@@ -175,9 +226,11 @@ class VerdictLoopTest(unittest.TestCase):
     def test_the_invariants_give_the_reason_for_the_open_turn(self):
         self.assertIn("does not wake an idle PM", invariants())
 
-    def test_the_pm_runs_on_gpt_6_1_sol_and_roles_declare_their_model(self):
+    def test_the_pm_defaults_to_sol_medium_and_keeps_the_launch_choice(self):
         text = section("SKILL.md", "**Model tiers.**", "## The batch model")
-        self.assertIn("gpt-6.1-sol", text)
+        self.assertIn("gpt-6.2-sol", text)
+        self.assertIn("effort `medium`", text)
+        self.assertIn("operator's choice at launch", text)
         self.assertNotIn("Opus", text)
 
     def test_the_cross_check_step_spawns_an_explorer(self):
@@ -315,9 +368,12 @@ class RunConfigurationTextTest(unittest.TestCase):
         for text in owned:
             self.assertNotIn("AskUserQuestion", text)
 
-    def test_session_config_names_all_five_codex_keys_with_defaults(self):
+    def test_session_config_names_the_model_and_effort_defaults(self):
         text = (SKILL_DIR / "references" / "session-config.md").read_text()
-        for key, default in (("pmModel", "gpt-6.1-sol"), ("workerModel", "gpt-6-luna"),
+        for key, default in (("pmModel", "gpt-6.2-sol"), ("pmEffort", "medium"),
+                             ("explorerModel", "gpt-6-luna"), ("explorerEffort", "medium"),
+                             ("escalationModel", "gpt-6.3-astra"), ("escalationEffort", "medium"),
+                             ("workerModel", "gpt-6-luna"),
                              ("workerEffort", "medium"), ("helperModel", "gpt-6-luna"),
                              ("waitMs", "600000")):
             with self.subTest(key=key):
@@ -626,6 +682,9 @@ class SpecSkillsInterviewTest(unittest.TestCase):
                 self.assertIn('agent_type: "explorer"', text)
                 self.assertIn('fork_turns: "none"', text)
                 self.assertIn('model: "gpt-6-luna"', text)
+                self.assertIn('reasoning_effort: "medium"', text)
+                self.assertIn("explorerModel", text)
+                self.assertIn("explorerEffort", text)
                 self.assertIn("list_agents", text)
                 self.assertIn("current thread", text.lower())
 
@@ -859,12 +918,13 @@ class WorkerRoleSpawnLimitTextTest(unittest.TestCase):
                 self.assertIn("`$issue-flow:issue-flow`", part)
 
 class CrossCheckFetchTextTest(unittest.TestCase):
-    def test_the_worker_fetches_the_cross_check_with_the_forge_cli(self):
+    def test_the_worker_reads_the_cross_check_through_the_trusted_reader(self):
         root = Path(__file__).resolve().parent.parent
         for path in ("agents/issue-worker.md", "roles/issue-worker.toml"):
             text = " ".join((root / path).read_text().split())
-            self.assertIn("gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body", text, path)
-            self.assertIn("never with a web page fetch", text, path)
+            self.assertIn("trusted_text.py", text, path)
+            self.assertIn("filtered comments", text, path)
+            self.assertNotIn("gh api repos/<owner>/<repo>/issues/comments/<id>", text, path)
 
 
 def step_1c():
@@ -1079,3 +1139,46 @@ class WorktreeCheckResolvesSymlinksTextTest(unittest.TestCase):
         text = agent_section("review-scribe.md", "First, run `git rev-parse", "Read the explorers'")
         self.assertIn("pwd -P", text)
         self.assertIn("symlink", text)
+
+
+class TrustedTrackerTextConsumersTest(unittest.TestCase):
+    def test_pm_reads_issue_text_through_the_trusted_reader(self):
+        text = (SKILL_DIR / "SKILL.md").read_text()
+        self.assertIn("forge.text.read", text)
+        self.assertIn("Before a claim", text)
+        self.assertIn("Before each launch", text)
+        self.assertIn("Do not claim it, change", text)
+        self.assertIn("If acceptance was revoked, do not launch the worker", text)
+
+    def test_worker_reads_the_batch_before_its_issue_through_the_reader(self):
+        text = (SKILL_DIR.parent.parent / "agents/issue-worker.md").read_text()
+        self.assertIn("Read the accepted batch", text)
+        self.assertIn("trusted_text.py", text)
+        self.assertIn("accepted: false", text)
+        self.assertIn("skip the cross-check validation below", text)
+        self.assertLess(text.index("Read the accepted batch"), text.index("Then read your issue"))
+        self.assertNotIn("gh api repos/<owner>/<repo>/issues/comments/<id>", text)
+
+    def test_collaboration_sweep_uses_the_trusted_reader_for_text(self):
+        text = (SKILL_DIR / "references/collaboration.md").read_text()
+        self.assertIn("forge.text.read", text)
+        self.assertNotIn("forge.issue.view <n>", text)
+        self.assertNotIn("forge.pr.view <n>\n", text)
+
+    def test_review_skill_reads_issue_bodies_through_the_reader(self):
+        text = (SKILL_DIR.parent / "project-review/SKILL.md").read_text()
+        self.assertIn("forge.text.read", text)
+
+    def test_tracker_text_consumers_document_reader_fallback_limits(self):
+        text = (SKILL_DIR.parent.parent / "references/forge.md").read_text()
+        self.assertIn("denies direct `gh` and `tea` shell reads", text)
+        self.assertIn("missing CLI", text)
+        self.assertIn("gh issue view <n> --json number,title,state,labels", text)
+        self.assertNotIn("gh issue view <n> --comments", text)
+        self.assertIn("gh pr view <pr> --json state,reviewDecision,mergeable", text)
+        self.assertNotIn("--json state,reviews,mergeable", text)
+
+    def test_mirror_and_spec_skills_read_issue_text_through_the_reader(self):
+        root = SKILL_DIR.parent.parent
+        for path in ("skills/repo-mirror/SKILL.md", "skills/spec-to-issues/SKILL.md"):
+            self.assertIn("forge.text.read", (root / path).read_text(), path)

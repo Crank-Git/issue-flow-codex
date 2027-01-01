@@ -155,6 +155,8 @@ body.rv-open .layout { padding-right:21rem; }
 <li><a href="feature-criteria-check.html">Criteria check and escalation</a></li>
 <li><a href="feature-run-budget.html">Run budget and usage report</a></li>
 <li><a href="feature-worker-model-eval.html">Worker model eval</a></li>
+<li><a href="feature-upstream-022.html">Upstream 0.22.2 sync</a></li>
+<li><a href="feature-context-cost.html">Reduce the tokens per batch</a></li>
 </ul></aside>
 <main>
 <h1>Feature: Worker dispatch</h1>
@@ -212,7 +214,7 @@ body.rv-open .layout { padding-right:21rem; }
 </li>
 <li>FR-worker-dispatch-17 — The PM comments <code>worker launched: &lt;task_name&gt;</code> on the issue at launch.
 </li>
-<li>FR-worker-dispatch-18 — The PM spawns each locate subagent with <code>agent_type: "explorer"</code>, <code>fork_turns: "none"</code>, and model <code>gpt-6-luna</code>.
+<li>FR-worker-dispatch-18 — The PM spawns each locate subagent with <code>agent_type: "explorer"</code> and <code>fork_turns: "none"</code>. It uses <code>explorerModel</code> and <code>explorerEffort</code>, which default to <code>gpt-6-luna</code> and <code>medium</code>.
 </li>
 </ul>
 <h4 id="worker-dispatch-wait-and-verdicts">Wait and verdicts</h4>

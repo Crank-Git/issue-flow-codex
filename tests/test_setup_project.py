@@ -471,6 +471,8 @@ class UserSetupTest(unittest.TestCase):
         parsed = tomllib.loads(text)
         project = tomllib.loads(setup_project.render_block(3, True))
         self.assertEqual(parsed, {"default_permissions": "issue_flow",
+                                  "model": "gpt-6.2-sol",
+                                  "model_reasoning_effort": "medium",
                                   "features": project["features"],
                                   "permissions": project["permissions"]})
         self.assertEqual(parsed["features"]["multi_agent_v2"]["max_concurrent_threads_per_session"], 7)
@@ -494,7 +496,8 @@ class UserSetupTest(unittest.TestCase):
         self.run_main("apply")
         profile = self.home / "issue-flow.config.toml"
         saved = self.add_codex_state(profile.read_text(encoding="utf-8").replace("= 7", "= 4"))
-        profile.write_text('model = "x"\n' + saved, encoding="utf-8")
+        saved = saved.replace('"gpt-6.2-sol"', '"x"').replace('"medium"', '"high"')
+        profile.write_text(saved, encoding="utf-8")
         code, out, _ = self.run_main("check")
         self.assertEqual(code, 1)
         self.assertIn("issue-flow.config.toml           stale", out)
@@ -507,10 +510,53 @@ class UserSetupTest(unittest.TestCase):
         parsed = tomllib.loads(profile.read_text(encoding="utf-8"))
         self.assertEqual(parsed["features"]["multi_agent_v2"]["max_concurrent_threads_per_session"], 7)
         self.assertEqual(parsed["model"], "x")
+        self.assertEqual(parsed["model_reasoning_effort"], "high")
         self.assertEqual(parsed["projects"]["/work/app"]["trust_level"], "trusted")
         self.assertEqual(len(parsed["hooks"]["state"]), 1)
         self.assertEqual(parsed["tui"]["model_availability_nux"], {"gpt-6.1-sol": 1})
         self.assertEqual(self.run_main("check")[0], 0)
+
+    def test_upgrade_adds_only_missing_pm_settings_after_accept(self):
+        profile = self.home / "issue-flow.config.toml"
+        for choice in ({}, {"model": "other"}, {"model_reasoning_effort": "low"}):
+            with self.subTest(choice=choice):
+                root = "".join(f'{key} = "{value}"\n' for key, value in choice.items())
+                before = self.add_codex_state(root + setup_project.PERMISSIONS_LINE + "\n" + setup_project.USER_TABLES)
+                profile.write_text(before)
+                self.assertEqual(self.run_main("apply")[0], 1)
+                self.assertEqual(profile.read_text(), before)
+                self.assertEqual(self.run_main("apply", "--accept", profile.name)[0], 0)
+                parsed = tomllib.loads(profile.read_text())
+                self.assertEqual(parsed["model"], choice.get("model", "gpt-6.2-sol"))
+                self.assertEqual(parsed["model_reasoning_effort"], choice.get("model_reasoning_effort", "medium"))
+                self.assertEqual(parsed["hooks"], tomllib.loads(before)["hooks"])
+                self.assertEqual(self.run_main("check")[0], 0)
+
+    def test_user_setup_checks_each_role_against_its_own_model_choices(self):
+        self.plugin = ROOT
+        config = self.home / ".issue-flow.codex.json"
+        choices = {"workerModel": "build", "workerEffort": "low",
+                   "escalationModel": "retry", "escalationEffort": "high"}
+        config.write_text(json.dumps(choices))
+        self.assertEqual(self.run_main("apply")[0], 0)
+        self.assertEqual(self.run_main("check")[0], 0)
+        for name, model, effort in (("issue-worker", "build", "low"),
+                                    ("issue-worker-escalated", "retry", "high"),
+                                    ("criteria-checker", "gpt-6-luna", "medium")):
+            role = tomllib.loads((self.home / "agents" / f"{name}.toml").read_text())
+            self.assertEqual((role["model"], role["model_reasoning_effort"]), (model, effort))
+        config.write_text(json.dumps({**choices, "workerEffort": "medium"}))
+        code, out, _ = self.run_main("check")
+        self.assertEqual(code, 1)
+        self.assertEqual([line.split()[0] for line in out.splitlines() if "stale" in line],
+                         ["agents/issue-worker.toml"])
+
+    def test_invalid_user_model_stops_setup_before_it_writes_files(self):
+        (self.home / ".issue-flow.codex.json").write_text('{"workerModel": " "}')
+        code, _, err = self.run_main("apply")
+        self.assertEqual(code, 1)
+        self.assertIn("workerModel", err)
+        self.assertFalse((self.home / "agents").exists())
 
     def test_apply_accept_stops_on_a_profile_file_that_is_not_toml(self):
         self.run_main("apply")

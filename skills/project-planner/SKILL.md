@@ -119,9 +119,12 @@ memory — see [`../../references/external-apis.md`](../../references/external-a
 
 After each question message, end your turn and wait for the operator's answer. Continue
 the interview in a later turn. Use `spawn_agent` with `agent_type: "explorer"`,
-`fork_turns: "none"`, `model: "gpt-6-luna"`, and `task_name: "survey_<k>"` (`<k>` counts from 1) for a read-only survey when a thread is
+`fork_turns: "none"`, `task_name: "survey_<k>"` (`<k>` counts from 1) for a read-only survey when a thread is
 free. Check `list_agents` before each spawn. If no slot is free, do the survey in your
 current thread.
+For each survey, default to `model: "gpt-6-luna"` and `reasoning_effort: "medium"`.
+Apply `explorerModel` and `explorerEffort` from the project's `.issue-flow.codex.json` when present.
+An explicit operator choice for this survey takes precedence.
 
 Stop interviewing when you can write every section below **without inventing product
 intent**. Anything still unknown that is not product-critical becomes a documented

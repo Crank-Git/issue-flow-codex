@@ -304,6 +304,24 @@ class UpstreamPathTest(unittest.TestCase):
         init_repo(self.root)
         self.assertEqual(self.run_tool("--check"), (0, ""))
 
+    def test_import_evals_adds_new_cases_after_an_upstream_sync(self):
+        self.assertEqual(self.run_tool("--import-evals", "v1"), (0, ""))
+        self.commit_port()
+        new_case = self.upstream / "evals" / "worker" / "new-case" / "case.json"
+        new_case.parent.mkdir(parents=True)
+        new_case.write_text('{"v": 3}\n')
+        self.commit("v3")
+
+        self.assertEqual(self.run_tool("--to", "v3"), (0, ""))
+        self.assertEqual(self.run_tool("--import-evals", "v3"), (0, ""))
+
+        target = self.root / "evals" / "worker" / "new-case" / "case.json"
+        self.assertEqual(target.read_text(), '{"v": 3}\n')
+        entry = next(item for item in self.lock()["file"] if item["path"] ==
+                     "evals/worker/new-case/case.json")
+        self.assertEqual(entry["mode"], "verbatim")
+        self.assertEqual(entry["upstream_sha256"], hashlib.sha256(b'{"v": 3}\n').hexdigest())
+
     def test_import_evals_refuses_a_tag_other_than_the_lock_tag(self):
         code, err = self.run_tool("--import-evals", "v2")
         self.assertEqual(code, 1)
@@ -371,9 +389,9 @@ class RealLockTest(unittest.TestCase):
             cls.lock = tomllib.load(handle)
         cls.files = {entry["path"]: entry for entry in cls.lock["file"]}
 
-    def test_lock_names_v0_21_0(self):
-        self.assertEqual(self.lock["tag"], "issue-flow--v0.21.0")
-        self.assertEqual(self.lock["commit"], "39f2261b11cc1a5c6cf75ee1310bc2419767644f")
+    def test_lock_names_v0_22_2(self):
+        self.assertEqual(self.lock["tag"], "issue-flow--v0.22.2")
+        self.assertEqual(self.lock["commit"], "94fc108e7fe5d9c05918e0f6f80b9dad0d909da3")
 
     def test_lock_modes_for_new_upstream_files(self):
         self.assertEqual(self.files["agents/criteria-checker.md"]["mode"], "rewritten")

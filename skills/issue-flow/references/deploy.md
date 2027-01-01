@@ -138,7 +138,7 @@ removes it when the fix deploys and verifies.
 
 | verdict | PM action |
 |---|---|
-| `succeeded` | **Verify before declaring done** — build-green ≠ working. Spawn the `deploy_verifier` role against the deployed URL (skip and say so in the digest when the role is missing). On `verified`: remove `status:deploying`, comment confirmation + screenshot. On `broken`/`unreachable`: treat as a deploy failure (rows below). |
+| `succeeded` | **Verify before declaring done** — build-green ≠ working. Spawn the `deploy_verifier` role against the deployed URL (skip and say so in the digest when the role is missing). On `verified`: remove `status:deploying`, comment confirmation + screenshot. On `broken`/`unreachable`: if the verifier reports a permission refusal, report the exact refused command or tool call, keep `status:deploying`, and run the verifier again after the permission change. Do not treat a refusal as a deploy failure. Otherwise, use the deploy-failure rows below. |
 | `failed` / `rolled-back` (cause `code-regression`) | `forge.issue.status.set <n> status:deploy-failed` (removes `status:deploying`), then open a `priority:high` `type:hotfix` `status:ready` **hotfix issue** citing the failed deploy, commit, failing step, and log excerpt. Hotfixes **bypass batching**: schedule a standalone worker immediately (`ci: run`, normal PR straight to dev — the merge gate follows the batch-PR column of `prAuthority`, [session-config.md](session-config.md)). |
 | `failed` (cause `config`/`secret`/`quota`/`infra`) | `forge.issue.status.set <n> status:deploy-failed` (removes `status:deploying`), then route for **human input as a comment** — `needs human input: <what>` naming the cause — and surface it to the user per the feedback policy. **No second `status:` label:** `deploy-failed` stays the only one, so no park is added here for Stage A0 step 3b to destroy. The cost is that the issue is not in the Stage A step 4 `status:needs-feedback` gather; the surfacing is what reaches the user. Do not guess at infra/secret changes. |
 | `timed-out` | A deployment was observed but never reached a terminal state in the budget. Re-query once (run the status command directly). Still not terminal → surface to the user with the job id/link — never assume success. Leave `status:deploying` in place. |
@@ -162,6 +162,59 @@ The PM takes back the cause, not the log.
 A hotfix issue flows worker → PR (CI on, no batch) → merge → **Stage D again**, so a
 deploy that fails twice keeps producing fixes until it goes green or is parked for the
 user.
+
+## Revert a merge that broke a deploy
+
+Prepare a revert only when a code regression from a merge broke the deploy. Keep the
+revert separate from the hotfix. The operator must choose a path before the revert PR
+merges. The usual PR authority and branch protection still apply. The revert does not
+authorize a promotion.
+
+Create a worktree from the deploy branch. Use a new local branch name and the project
+worktree script:
+
+```bash
+git fetch <remote> <deploy-branch>
+python3 <pluginRoot>/scripts/worktree.py create --project <dir> --task revert_<n> --branch revert/<n>-<slug> --base <remote>/<deploy-branch> --remote <remote>
+```
+
+For a squash merge, run:
+
+```bash
+git -C <worktree-path> revert --no-edit <sha>
+```
+
+Then push the branch and remove the worktree:
+
+```bash
+git -C <worktree-path> push <remote> revert/<n>-<slug>
+python3 <pluginRoot>/scripts/worktree.py remove --project <dir> --task revert_<n>
+```
+
+For a merge commit, use `git -C <worktree-path> revert -m 1 --no-edit <sha>`. The
+`<sha>` is the commit from the failed merge, not an empty recovery commit on top of it.
+Open a pull request from `revert/<n>-<slug>` to `<deploy-branch>`. The GitHub CLI can
+create a revert pull request with `gh pr revert <number>` when the installed version
+supports it. The command accepts a pull request number, URL, or branch.
+
+If the revert conflicts, run `git -C <worktree-path> revert --abort`. Remove its
+worktree and local branch. Open no pull request. If the cause is external, such as config,
+secret, quota, or infrastructure, open no revert pull request. Report later merges on the
+deploy branch in the offer. Also report each database migration. A code revert does not
+roll a migration back.
+
+After the operator chooses:
+
+- **Revert** → merge the revert PR through its normal authority gate. Keep
+  `status:deploy-failed` on the tracking issue. Do not set `status:deploying` or
+  `status:awaiting-review`; each removes the failure signal. Watch the revert deployment
+  as in Stage D.
+- **Hotfix** → close the unused revert PR and delete its branch.
+- **No answer, and the hotfix deploys `verified`** → close the unused revert PR and
+  delete its branch.
+
+The revert does not clear `status:deploy-failed`. Clear that label only after the hotfix
+deployment passes verification.
 
 ## Starting a deploy that never started
 

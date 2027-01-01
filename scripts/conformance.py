@@ -382,7 +382,7 @@ def rollout_models(home):
     return models
 
 
-ESCALATION_MODEL = "gpt-6.1-sol"
+ESCALATION_MODEL = "gpt-6.3-astra"
 
 
 # P14 observed on codex-cli 0.167.1 (2026-11-22): a spawn `model` of gpt-6.1-sol with a role file

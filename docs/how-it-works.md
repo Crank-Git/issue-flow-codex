@@ -409,19 +409,41 @@ promotion from `dev` to the live branch.
    two channels carry every milestone. Between milestones the PM stays quiet. The loop
    continues while workable backlog remains.
 
-**Model tiers.** Each role file in `roles/` sets its own `model` and
-`model_reasoning_effort`, and the PM passes no `model` to `spawn_agent` for a role. The
-PM runs on `gpt-6.1-sol`. `issue_worker`, `criteria_checker`, `ci_watcher`,
-`code_auditor` and `deploy_verifier` run on `gpt-6-luna`; `ux_explorer` and
-`review_scribe` run on `gpt-6.1-sol`. `setup_project.py apply --user` copies the role
-files unchanged into `$CODEX_HOME/agents/`. Per-project setup writes them to
-`.codex/agents/` instead, with `workerModel`, `workerEffort`, `helperModel`,
-`escalationModel` and `escalationEffort` from `.issue-flow.codex.json` applied.
+### Model choices
 
-One exception exists. When a worker fails an issue (a failed criteria re-check after one
+The `issue-flow` profile starts the PM on `gpt-6.2-sol` at effort `medium`.
+Setup adds only missing PM keys. Change `model` and `model_reasoning_effort` in
+`$CODEX_HOME/issue-flow.config.toml` for future sessions. The Codex home defaults to `~/.codex`.
+For one session, use a launch command such as
+`codex -p issue-flow -a never -m gpt-6-luna -c 'model_reasoning_effort="high"'`.
+The project records the PM preference after launch. A change there cannot change the active PM.
+
+For personal role choices, use `$CODEX_HOME/.issue-flow.codex.json`.
+For project choices, use `.issue-flow.codex.json` in the project root.
+For example, this file changes the worker effort and the escalation model.
+
+```json
+{
+  "workerEffort": "high",
+  "escalationModel": "gpt-6.2-sol",
+  "escalationEffort": "medium"
+}
+```
+
+Run `setup_project.py plan --user` or `setup_project.py plan --project .` for the file you changed.
+Review the diff. Apply the changes with the setup skill. Start a new session.
+The PM passes no model or effort to a plugin role. The installed role file sets both.
+The worker and the criteria checker default to `gpt-6-luna` at effort `medium`.
+The watcher, code auditor and deploy verifier use `gpt-6-luna` at effort `low`.
+The UX explorer and review scribe use `gpt-6.1-sol` at effort `medium`.
+
+For built-in planning explorers, the skills read `explorerModel` and `explorerEffort` from the project file at each survey.
+The defaults are `gpt-6-luna` and `medium`. The operator can also specify both in the request.
+
+When a worker fails an issue (a failed criteria re-check after one
 rework round, or a technical `blocked`), the PM gives the issue one attempt by an
 escalation worker on the same branch. That worker runs as the role
-`issue_worker_escalated`, whose role file sets `gpt-6.1-sol` at effort `medium`. The spawn
+`issue_worker_escalated`, whose role file defaults to `gpt-6.3-astra` at effort `medium`. The spawn
 sets no `model`, because Codex ignores a spawn model when the role file sets one, and the
 spawn guard denies it. A `needs-feedback` verdict is never escalated.
 
@@ -476,10 +498,11 @@ The Codex-only settings live in `.issue-flow.codex.json`, because an upstream PM
 
 | Setting | What it decides | Default |
 |---|---|---|
-| `pmModel` | the model of the PM session | `gpt-6.1-sol` |
+| `pmModel`, `pmEffort` | the preferred PM launch settings | `gpt-6.2-sol`, `medium` |
+| `explorerModel`, `explorerEffort` | the model and effort for surveys and Stage B | `gpt-6-luna`, `medium` |
 | `workerModel`, `workerEffort` | the model and effort of each `issue_worker` | `gpt-6-luna`, `medium` |
 | `helperModel` | the model of the helper roles, including `ci_watcher` | `gpt-6-luna` |
-| `escalationModel`, `escalationEffort` | the model and effort of `issue_worker_escalated` | `gpt-6.1-sol`, `medium` |
+| `escalationModel`, `escalationEffort` | the model and effort of `issue_worker_escalated` | `gpt-6.3-astra`, `medium` |
 | `waitMs` | the longest time one `wait_agent` call blocks, in milliseconds | `600000` |
 | `runBudgetPercent` | the share of the weekly quota one run may use before the spawn guard refuses new workers | off (`null`) |
 
@@ -547,9 +570,11 @@ python3 scripts/usage.py --session <session-id> --json              # the same r
 - `--session` matches the `session_id` or the `id` of a rollout. `--cwd` selects the rollouts
   of one working directory. `--since` drops the rollouts with no event at or after that time.
 - The table has one row for each thread: its role, its agent path, its model, its model
-  calls, and its input, cached input, output, and reasoning tokens. Rows for each role and
-  the quota share of the weekly quota follow. The root thread is the session itself; in an
-  `$issue-flow:issue-flow` session it is the PM.
+  calls, input, cached input, output, reasoning tokens, compactions, and worker checkpoints.
+  The compaction count is `unknown` when the rollout has no recorded compaction event.
+  A checkpoint counts only when a completed assistant final-answer message contains a JSON
+  verdict with `outcome` set to `checkpoint`. Rows for each role and the quota share follow. The root
+  thread is the session itself; in an `$issue-flow:issue-flow` session it is the PM.
 
 The rollout format is internal to Codex and can change. The script skips any line or shape
 that it does not know.

@@ -1,17 +1,19 @@
 """Check instruction overlays and the offline PM live-eval harness."""
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shlex
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-import sys
 sys.path.insert(0, str(ROOT / "scripts"))
 import run_evals  # noqa: E402
 
@@ -115,6 +117,8 @@ class InstructionOverlayTests(unittest.TestCase):
             "--actions", str(actions), "--record", str(record_path),
         ])
         ledger = self.tmp / "quota.json"
+        ledger.write_text(json.dumps({"id": "pilot", "weekly_window_minutes": 10080,
+                                      "samples": [[0.5, 1795000000]]}))
         out = self.tmp / "results"
         status = run_evals.main([
             "--suite", "pm", "--case", "pm-session-batch", "--pm-live",
@@ -133,9 +137,30 @@ class InstructionOverlayTests(unittest.TestCase):
         self.assertNotIn(json.dumps(case["actions"]), fake["prompt"])
         self.assertEqual(results["records"][0]["instruction_variant"], "candidate")
         self.assertEqual(results["records"][0]["usage"]["uncached_input"], 100)
-        self.assertEqual(json.loads(ledger.read_text())["samples"], [[1.0, 1795000000]])
+        self.assertEqual(json.loads(ledger.read_text())["samples"], [[0.5, 1795000000], [1.0, 1795000000]])
         self.assertEqual(auth.read_text(), '{"token":"test"}')
         self.assertTrue(fake["auth_is_link"])
+
+    def test_live_pm_rejects_missing_weekly_seed_before_fake_codex(self):
+        home = self.tmp / "operator"
+        (home / ".codex").mkdir(parents=True)
+        (home / ".codex/auth.json").write_text('{"token":"test"}')
+        os.environ["HOME"] = str(home)
+        record_path = self.tmp / "fake-record.json"
+        os.environ["IFE_CODEX"] = shlex.join([
+            "python3", str(ROOT / "tests/fake_codex.py"), "--mode", "pm-live",
+            "--actions", str(self.tmp / "missing-actions.json"), "--record", str(record_path),
+        ])
+        ledger = self.tmp / "quota.json"
+        ledger.write_text(json.dumps({"id": "seedless", "weekly_window_minutes": 10080, "samples": []}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            status = run_evals.main([
+                "--suite", "pm", "--case", "pm-session-batch", "--pm-live",
+                "--quota-ledger", str(ledger), "--max-quota-percent", "15",
+                "--out", str(self.tmp / "results"), "--codex-version", "0.180.0",
+            ])
+        self.assertEqual(status, 2)
+        self.assertFalse(record_path.exists())
 
 
 if __name__ == "__main__":

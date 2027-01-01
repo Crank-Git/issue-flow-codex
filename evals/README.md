@@ -120,18 +120,18 @@ rate, and mean input and output tokens take only the runs that are not an `error
 
 ### Quota limit
 
-`--max-quota-percent <p>` stops the runner before a new run when the runs of this invocation
-used `<p>` percent or more of the weekly quota. The default is 3. `off` removes the limit.
-The runner joins the `rate_limits` samples of the root rollouts of the earlier runs, sorts
-them by time, and computes the share with `quota_share` of `scripts/usage.py`.
+`--max-quota-percent <p>` caps the cumulative quota share in the shared ledger. The default
+is 3. `off` removes the limit. A capped live run needs a non-empty ledger seed with a verified
+`weekly_window_minutes` value of `10080` before Codex starts.
+The runner joins the `rate_limits` samples of each root rollout, sorts them by time, and
+computes the share with `quota_share` from `scripts/usage.py`.
 
 When the limit stops the runner, `summary.json` has `"partial": true` and `stop_reason`, and
-the exit code is 1. When the rollouts of run 1 hold no quota sample, the runner stops before
-run 2 and asks for `--max-quota-percent off`.
+the exit code is 1. The runner stops before another run when a rollout has no verified weekly
+sample or when the shared ledger reaches the limit.
 
-The limit is approximate. `used_percent` is a whole number, and the check runs between runs.
-One invocation can use the limit plus one run plus up to 1 point. The share also misses the
-quota that run 1 used before its first sample.
+The limit is approximate because `used_percent` is a whole number. The runner checks after
+each run, so one run can use more than the limit before the runner observes the sample.
 
 ### Compare saved revisions
 
@@ -178,10 +178,15 @@ The variant field stays separate from the fixed case and settings evidence.
 The baseline and candidate must use the same model, effort, RTK state, permission profile,
 fixture, fake forge, tool versions, and quota ledger.
 
-Use `--run-offset N --runs 1 --append` to keep each run in the same result file.
+Use the zero-based `--run-offset N --runs 1 --append` options to keep each run in one result file.
+Offset `0` creates run 1. Offset `1` creates run 2. Offset `2` creates run 3.
 Run baseline and candidate at the same offset before you start the next pair.
+The runner refuses an existing result or run directory unless `--append` targets a new run number.
 The shared quota ledger includes every rollout sample across both variants.
-Seed its JSON `samples` with the measured weekly telemetry for planning or harness work.
+Seed the ledger with `weekly_window_minutes: 10080` and at least one measured weekly sample.
+Use JSON fields `id`, `weekly_window_minutes`, and `samples`.
+The runner checks the weekly window in the live rollout before it records new samples.
+The runner refuses capped live runs before Codex starts when the ledger has no usable weekly seed.
 The runner stops before another run when telemetry is missing or the quota limit is reached.
 The runner marks the result incomplete when the limit is reached or telemetry is missing.
 
@@ -189,11 +194,11 @@ This pilot uses three pairs for the PM session and three pairs for each worker c
 The worker cases cover small negative quantity, large midnight reporting, and outside findings.
 
 ```bash
-python3 scripts/run_evals.py --suite pm --case pm-session-batch --pm-live --instruction-variant baseline --pm-model gpt-6.1-sol --pm-effort medium --max-quota-percent 15 --quota-ledger evals/results/issue212/quota.json --out evals/results/issue212/pm-baseline --runs 1 --run-offset 1 --codex-version 0.180.0
-python3 scripts/run_evals.py --suite pm --case pm-session-batch --pm-live --instruction-variant candidate --pm-model gpt-6.1-sol --pm-effort medium --max-quota-percent 15 --quota-ledger evals/results/issue212/quota.json --out evals/results/issue212/pm-candidate --runs 1 --run-offset 1 --codex-version 0.180.0
+python3 scripts/run_evals.py --suite pm --case pm-session-batch --pm-live --instruction-variant baseline --pm-model gpt-6.1-sol --pm-effort medium --max-quota-percent 15 --quota-ledger evals/results/issue212/quota.json --out evals/results/issue212/pm-baseline --runs 1 --run-offset 0 --codex-version 0.180.0
+python3 scripts/run_evals.py --suite pm --case pm-session-batch --pm-live --instruction-variant candidate --pm-model gpt-6.1-sol --pm-effort medium --max-quota-percent 15 --quota-ledger evals/results/issue212/quota.json --out evals/results/issue212/pm-candidate --runs 1 --run-offset 0 --codex-version 0.180.0
 ```
 
-Repeat the pair at offsets `2` and `3`. Add `--append` to both commands after offset `1`.
+Repeat the pair at offsets `1` and `2`. Add `--append` to both commands after offset `0`.
 Use the same quota file for every PM and worker command in the pilot.
 
 For worker pairs, use one output directory per variant for all three cases.

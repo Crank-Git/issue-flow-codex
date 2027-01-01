@@ -46,6 +46,7 @@ PLUGIN_COPY_IGNORE = shutil.ignore_patterns(".git", "evals", ".worktrees", ".cla
 DISPATCHER_MODEL = "gpt-6-luna"
 DEFAULT_TIMEOUT_S = 900
 FAKE_TOKEN = "ife-eval-fake-token-without-access"
+WEEKLY_WINDOW_MINUTES = 10080
 EFFORTS = ("low", "medium", "high", "xhigh")
 # Per suite: the role that the dispatcher spawns, and the role file that holds its model.
 SUITES = {
@@ -470,6 +471,17 @@ def read_quota_ledger(path):
     return ledger
 
 
+def usable_weekly_ledger(ledger):
+    """Return whether the ledger has at least one verified weekly quota sample."""
+    return (ledger.get("weekly_window_minutes") == WEEKLY_WINDOW_MINUTES
+            and bool(ledger.get("samples")))
+
+
+def run_plan(cases, runs, offset):
+    """Return case runs whose zero-based offset maps zero to run one."""
+    return [(case, run + offset) for case in cases for run in range(1, runs + 1)]
+
+
 def validate_pm_actions(gh_log, rollouts=()):
     """Return a failure when the PM calls an unsafe or unsupported fake-forge operation."""
     allowed = {"issue list", "issue edit", "issue comment", "issue create", "pr merge"}
@@ -518,7 +530,7 @@ def grade_pm_usage(grader, ctx):
     roots = [row for row in ctx["rollouts"] if row["role"] == "root"]
     if not roots or not any(row["calls"] > 0 for row in roots):
         return False, "the root rollout has no model usage"
-    if not any(row["samples"] for row in roots):
+    if not any(row["samples"] and row["quota_windows"] == [WEEKLY_WINDOW_MINUTES] for row in roots):
         return False, "the root rollout has no weekly quota telemetry"
     return True, "root model usage and weekly quota telemetry are present"
 
@@ -1436,6 +1448,8 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
             for value in sample) for sample in samples) for samples in (old_samples, new_samples))
     if (not isinstance(ledger_id, str) or not ledger_id.strip()
             or candidate.get("quota_ledger_id") != ledger_id or not valid_samples
+            or baseline.get("weekly_window_minutes") != WEEKLY_WINDOW_MINUTES
+            or candidate.get("weekly_window_minutes") != WEEKLY_WINDOW_MINUTES
             or new_samples[:len(old_samples)] != old_samples):
         result["reason"] = "quota evidence does not come from one shared ledger"
         return result
@@ -1513,12 +1527,32 @@ def quota_samples(out, records):
     return [(used, resets) for _, used, resets in timed]
 
 
+def quota_windows(out, records):
+    """Return the observed quota window lengths of the root rollouts."""
+    windows = set()
+    for record in records:
+        pattern = os.path.join(out, record["case"], f"run-{record['run']}", "rollouts", "rollout-*.jsonl")
+        for path in sorted(glob.glob(pattern)):
+            row = usage.read_rollout(path)
+            if row["role"] == "root":
+                windows.update(row["quota_windows"])
+    return windows
+
+
+def verified_quota_samples(out, records):
+    """Return samples only from root rollouts with verified weekly windows."""
+    samples = []
+    for record in records:
+        if quota_windows(out, [record]) == {WEEKLY_WINDOW_MINUTES}:
+            samples.extend(quota_samples(out, [record]))
+    return samples
+
+
 def quota_exceeded(results, out, limit, prior_samples=()):
     """Return a reason to stop before the next run, or None.
 
-    The share counts the samples of the runs of this invocation only (FR-18, FR-19). Without
-    a sample after the first run the share is unknown, so the runner stops instead of
-    running without a limit.
+    The share includes seeded ledger samples and every run in this invocation. A capped live
+    invocation must pass weekly seed validation before this check runs.
     """
     if limit is None or (not results["records"] and not prior_samples):
         return None
@@ -1528,7 +1562,7 @@ def quota_exceeded(results, out, limit, prior_samples=()):
                 "start again with --max-quota-percent off to run without a limit")
     share = usage.quota_share(samples)
     if share >= limit:
-        return f"quota share {share:g}% of this invocation is at or above the limit of {limit:g}%"
+        return f"quota share {share:g}% of the shared ledger is at or above the limit of {limit:g}%"
     return None
 
 
@@ -1558,7 +1592,7 @@ def main(argv=None):
     parser.add_argument("--tag", help="only the cases that carry this tag")
     parser.add_argument("--runs", type=int, help="runs per case; overrides the case's own count")
     parser.add_argument("--run-offset", type=int, default=0,
-                        help="first run number offset for an alternating comparison")
+                        help="zero-based offset; 0 creates run 1, 1 creates run 2")
     parser.add_argument("--append", action="store_true", help="append this run to an existing variant result")
     parser.add_argument("--out", help="the results directory (default evals/results/<UTC time>)")
     parser.add_argument("--worker-model", help="model of the role that the suite spawns; set in the isolated role copy")
@@ -1572,7 +1606,7 @@ def main(argv=None):
     parser.add_argument("--codex-version", default=os.environ.get("IFE_CODEX_VERSION"),
                         help="Codex version used for every run in this comparison")
     parser.add_argument("--max-quota-percent", type=quota_limit, default=3.0, metavar="P|off",
-                        help="stop before a new run when this invocation used P%% of the weekly quota (default 3)")
+                        help="stop when the shared ledger reaches P%% of weekly quota (default 3)")
     parser.add_argument("--quota-ledger", help="reuse and update a JSON quota ledger across invocations")
     parser.add_argument("--keep", action="store_true", help="keep each sandbox for inspection")
     parser.add_argument("--evals-dir", default=os.path.join(ROOT, "evals"), help=argparse.SUPPRESS)
@@ -1603,8 +1637,16 @@ def main(argv=None):
     results = {"suite": args.suite, "worker_model": args.worker_model, "worker_effort": args.worker_effort,
                "dispatcher_model": DISPATCHER_MODEL, "started": stamp, "finished": None,
                "partial": False, "stop_reason": None, "quota_share": None,
-               "quota_ledger_id": None, "quota_samples": [], "records": []}
+               "quota_ledger_id": None, "weekly_window_minutes": None,
+               "quota_samples": [], "records": []}
     result_path = os.path.join(out, "results.json")
+    monitored = args.suite != "pm" or args.pm_live
+    if monitored and args.max_quota_percent is not None and not args.quota_ledger:
+        print("error: capped live runs require a seeded weekly quota ledger", file=sys.stderr)
+        return 2
+    if os.path.isfile(result_path) and not args.append:
+        print("error: result file exists; use --append with the next run offset", file=sys.stderr)
+        return 2
     if args.append and os.path.isfile(result_path):
         try:
             with open(result_path, encoding="utf-8") as handle:
@@ -1631,12 +1673,23 @@ def main(argv=None):
             return 2
         prior_samples = [tuple(sample) for sample in ledger["samples"]]
         quota_ledger_id = ledger["id"]
+        results["weekly_window_minutes"] = ledger.get("weekly_window_minutes")
+        if monitored and args.max_quota_percent is not None and not usable_weekly_ledger(ledger):
+            print("error: capped live runs require a non-empty 10080-minute quota ledger", file=sys.stderr)
+            return 2
     args.quota_ledger_id = quota_ledger_id
-    plan = [(case, k + args.run_offset) for case in cases
-            for k in range(1, (args.runs or case.get("runs", 1)) + 1)]
+    plan = [item for case in cases for item in run_plan(
+        [case], args.runs or case.get("runs", 1), args.run_offset)]
+    existing_ids = {(row.get("case"), row.get("run")) for row in results["records"] if isinstance(row, dict)}
+    planned_ids = {(case["name"], number) for case, number in plan}
+    if existing_ids & planned_ids:
+        print("error: appended run numbers already exist", file=sys.stderr)
+        return 2
+    if any(os.path.exists(os.path.join(out, case["name"], f"run-{number}")) for case, number in plan):
+        print("error: a planned run directory already exists", file=sys.stderr)
+        return 2
     current_records = []
     for index, (case, run_number) in enumerate(plan):
-        monitored = args.suite != "pm" or args.pm_live
         reason = quota_exceeded({"records": current_records}, out, args.max_quota_percent,
                                 prior_samples) if monitored else None
         if reason:
@@ -1651,35 +1704,45 @@ def main(argv=None):
             return 2
         results["records"].append(record)
         current_records.append(record)
+        observed_windows = quota_windows(out, [record])
+        valid_weekly = observed_windows == {WEEKLY_WINDOW_MINUTES}
         if args.quota_ledger:
             results["quota_ledger_id"] = quota_ledger_id
-            results["quota_samples"] = [list(sample) for sample in prior_samples + quota_samples(out, current_records)]
+            cumulative = prior_samples + verified_quota_samples(out, current_records)
+            results["quota_samples"] = [list(sample) for sample in cumulative]
+            results["weekly_window_minutes"] = WEEKLY_WINDOW_MINUTES if valid_weekly else None
             results["quota_share"] = usage.quota_share([tuple(sample) for sample in results["quota_samples"]])
-            write_json(args.quota_ledger, {"id": quota_ledger_id, "samples": results["quota_samples"]})
+            write_json(args.quota_ledger, {"id": quota_ledger_id,
+                                           "weekly_window_minutes": results["weekly_window_minutes"],
+                                           "samples": results["quota_samples"]})
+        elif valid_weekly:
+            results["weekly_window_minutes"] = WEEKLY_WINDOW_MINUTES
         write_json(result_path, results)
         print(summary_line(record), flush=True)
         if monitored and args.max_quota_percent is not None:
-            samples = prior_samples + quota_samples(out, current_records)
+            samples = prior_samples + verified_quota_samples(out, current_records)
             share = usage.quota_share(samples)
-            if share is None or share >= args.max_quota_percent:
+            if not valid_weekly or share is None or share >= args.max_quota_percent:
                 no_quota = "no quota samples in the rollouts of the earlier runs; "
                 no_quota += "start again with --max-quota-percent off to run without a limit"
                 results.update(partial=True,
-                               stop_reason=("weekly quota telemetry is missing" if args.pm_live else no_quota)
-                               if share is None else
+                               stop_reason=("weekly quota telemetry is missing or not verified" if args.pm_live
+                                            else no_quota) if not valid_weekly or share is None else
                                f"quota share {share:g}% reached the limit of {args.max_quota_percent:g}%")
                 break
 
     results["finished"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     if args.quota_ledger:
-        samples = prior_samples + quota_samples(out, current_records)
+        samples = prior_samples + verified_quota_samples(out, current_records)
     else:
-        samples = quota_samples(out, current_records)
+        samples = verified_quota_samples(out, current_records)
     results["quota_samples"] = [list(sample) for sample in samples]
     results["quota_ledger_id"] = quota_ledger_id
     results["quota_share"] = usage.quota_share(samples)
     if args.quota_ledger:
-        write_json(args.quota_ledger, {"id": quota_ledger_id, "samples": results["quota_samples"]})
+        write_json(args.quota_ledger, {"id": quota_ledger_id,
+                                       "weekly_window_minutes": results["weekly_window_minutes"],
+                                       "samples": results["quota_samples"]})
     write_json(result_path, results)
     summary = {**summarize(results["records"]), "partial": results["partial"],
                "stop_reason": results["stop_reason"]}

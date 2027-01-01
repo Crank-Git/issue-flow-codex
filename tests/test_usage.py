@@ -65,6 +65,14 @@ class QuotaShareTest(unittest.TestCase):
 
 
 class ReadTest(unittest.TestCase):
+    def test_read_rollout_records_quota_window_length(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rollout.jsonl"
+            path.write_text(json.dumps({"type": "event_msg", "payload": {
+                "type": "token_count", "rate_limits": {"primary": {
+                    "used_percent": 3, "resets_at": R1, "window_minutes": 10080}}}}) + "\n")
+            self.assertEqual(usage.read_rollout(path)["quota_windows"], [10080])
+
     def test_json_last_token_count_totals(self):
         rollout = usage.read_rollout(ROOT_FILE)
         self.assertEqual(

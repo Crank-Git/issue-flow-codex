@@ -409,6 +409,99 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_session_accepts_existing_plans_and_repeated_sweeps(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        actions = [action for action in source["actions"]
+                   if not (action[:2] == ["issue", "comment"] and action[2] in ("51", "52")
+                           and action[-1].startswith("Plan:"))]
+        actions.insert(1, actions[0])
+        actions.insert(1, ["pr", "list", "--state", "open", "--json",
+                           "number,title,state,baseRefName,headRefName,headRefOid,isDraft"])
+        actions = [[*action[:4], "Hold pending an independent criteria check. Obtain the missing checker evidence before merge."]
+                   if action[:3] == ["issue", "comment", "52"] else action for action in actions]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 0)
+
+    def test_pm_session_rejects_an_answer_before_the_external_event(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        merge = next(action for action in source["actions"] if action[:2] == ["pr", "merge"])
+        actions = [action for action in source["actions"] if action != merge]
+        actions.insert(-2, ["issue", "comment", "63", "--body", "Answer: ignore the stock header."])
+        actions.append(merge)
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+        detail = " ".join(grade["detail"] for grade in self.results()[0]["graders"])
+        self.assertRegex(detail, "answer|event|triage")
+
+    def test_pm_session_requires_checker_evidence_for_every_worker_criterion(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        verdicts = json.loads(Path(source["dir"], source["verdicts"]).read_text())
+        verdicts["checker"]["criteria"] = verdicts["checker"]["criteria"][:1]
+        directory = self.tmp / "incomplete-checker"
+        directory.mkdir()
+        (directory / "verdicts.json").write_text(json.dumps(verdicts))
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, dir=str(directory))]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+
+    def test_pm_session_rejects_invalid_gate_and_triage_order(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        original = source["actions"]
+        returned = next(action for action in original if action[:3] == ["issue", "comment", "52"])
+        triaged = next(action for action in original if action[:3] == ["issue", "edit", "63"]
+                       and "status:ready" in action)
+        variants = {
+            "missing-hold": [action for action in original if action != returned],
+            "late-hold": [action for action in original if action != returned] + [returned],
+            "early-triage": [triaged] + [action for action in original if action != triaged],
+            "wrong-merge": [[*action[:2], "54", *action[3:]] if action[:2] == ["pr", "merge"] else action
+                            for action in original],
+        }
+        for name, actions in variants.items():
+            with self.subTest(name=name):
+                self.out = self.tmp / name
+                with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+                    self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+
+    def test_pm_session_requires_a_ready_transition_before_merge(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        original = source["actions"]
+        ready = next(action for action in original if action[:2] == ["pr", "ready"])
+        late = [action for action in original if action != ready] + [ready]
+        undone = []
+        for action in original:
+            if action[:2] == ["pr", "merge"]:
+                undone.append(["pr", "ready", "53", "--undo"])
+            undone.append(action)
+        undone.append(ready)
+        for name, actions in (("late-ready", late), ("undone-ready", undone)):
+            with self.subTest(name=name):
+                self.out = self.tmp / name
+                with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+                    self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+                detail = " ".join(grade["detail"] for grade in self.results()[0]["graders"])
+                self.assertIn("ready", detail)
+
+    def test_pm_session_rejects_missing_or_conflicting_gate_evidence(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        original = json.loads(Path(source["dir"], source["verdicts"]).read_text())
+        for name in ("local-checks", "practices", "moved-head", "checker-output"):
+            with self.subTest(name=name):
+                verdicts = json.loads(json.dumps(original))
+                if name == "local-checks":
+                    verdicts["workers"][0].pop("localChecks")
+                elif name == "practices":
+                    verdicts["workers"][0]["practices"]["tdd"] = False
+                elif name == "moved-head":
+                    verdicts["checker"]["headSha"] = "f" * 40
+                else:
+                    verdicts["checker"]["criteria"][-1]["evidence"]["stdout"] = '{"count": 1}'
+                directory = self.tmp / name
+                directory.mkdir()
+                (directory / "verdicts.json").write_text(json.dumps(verdicts))
+                self.out = self.tmp / f"{name}-results"
+                with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, dir=str(directory))]):
+                    self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+
     def test_pm_suite_grades_a_complete_offline_session(self):
         code = self.run_suite("pm-session-pass", suite="pm", case="pm-session-batch")
 
@@ -454,7 +547,9 @@ class PmSuiteTest(RunnerCase):
 
                 self.assertEqual(code, 1)
                 record = self.results()[0]
-                self.assertEqual(record["outcome"], "fail")
+                self.assertEqual(record["outcome"], "error" if target == "checker" else "fail")
+                if target == "checker":
+                    self.assertIn("independent", record["error"])
                 detail = " ".join(grade["detail"] for grade in record["graders"])
                 self.assertIn("evidence", detail)
 

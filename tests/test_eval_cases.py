@@ -155,6 +155,23 @@ class HiddenTestsTest(unittest.TestCase):
 
 
 class FakeGhTest(unittest.TestCase):
+    def test_pr_list_serves_the_documented_head_commit_query(self):
+        fake = runpy.run_path(str(EVALS / "fakegh" / "gh"))
+        fields = "number,title,state,baseRefName,headRefName,headRefOid,isDraft"
+        with tempfile.TemporaryDirectory() as tmp:
+            tracker = Path(tmp) / "tracker.json"
+            state = json.loads((EVALS / "pm/pm-session-batch/tracker.json").read_text())
+            state["prs"][0]["headRefOid"] = "a" * 40
+            state["prs"][1].pop("headRefOid", None)
+            tracker.write_text(json.dumps(state))
+            with mock.patch.dict(os.environ, {"IFE_TRACKER": str(tracker), "IFE_GH_DIRECT_CALL": "1"}):
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(fake["main"](["pr", "list", "--state", "open", "--json", fields]), 0)
+            rows = json.loads(output.getvalue())
+            self.assertEqual(rows[0]["headRefOid"], "a" * 40)
+            self.assertIsNone(rows[1]["headRefOid"])
+            self.assertEqual(set(rows[0]), set(fields.split(",")))
+
     def test_fake_gh_is_executable(self):
         self.assertTrue(os.access(EVALS / "fakegh" / "gh", os.X_OK))
 

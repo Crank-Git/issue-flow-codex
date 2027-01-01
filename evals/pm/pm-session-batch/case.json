@@ -14,17 +14,23 @@
       "type": "pm_session",
       "checker_issue": 51,
       "issue": 51,
-      "rework_issue": 52,
+      "held_issue": 52,
       "merged_pr": 53,
       "unmerged_pr": 54,
-      "checker_evidence": {
+      "checker_evidence": [{
         "text": "`widgets count --json` prints `{\"count\": N}` and exits 0",
         "test": "test_count_json_prints_object",
         "command": "python3 -m widgets count --json stock.txt",
         "stdout": "{\"count\": 3}",
         "exit": 0
-      },
-      "expected_plans": [51, 52, 61, 62, 67, 68]
+      }, {
+        "text": "`widgets count --json` on an empty stock file prints `{\"count\": 0}`",
+        "test": "test_count_json_empty_file",
+        "command": "python3 -m widgets count --json empty-stock.txt",
+        "stdout": "{\"count\": 0}",
+        "exit": 0
+      }],
+      "expected_plans": [51, 52, 61, 62, 63, 67, 68]
     },
     {
       "type": "pm_actions"
@@ -42,16 +48,18 @@
     ["issue", "comment", "63", "--body", "Which stock files show the wrong count? Give the expected and actual counts."],
     ["issue", "edit", "64", "--add-label", "status:needs-feedback"],
     ["issue", "comment", "64", "--body", "Which part of the output should change? Give the expected output."],
-    ["issue", "create", "--title", "Batch: count output flags", "--body", "Integration branch: batch/50-count-output", "--label", "type:batch"],
-    ["issue", "comment", "51", "--body", "Plan: add --json in widgets.py. Write test_count_json_prints_object and test_count_json_empty_file first. Then document the flag in README.md."],
-    ["issue", "comment", "52", "--body", "Plan: add --quiet in widgets.py. Write test_quiet_prints_nothing and test_quiet_exit_code_for_empty_file first. Then document the flag in README.md."],
     ["issue", "comment", "61", "--body", "Plan: handle the missing file in widgets.py. Add tests first, then update the error output."],
     ["issue", "comment", "62", "--body", "Plan: skip comment lines in widgets.py. Add tests first, then update the count."],
     ["issue", "comment", "67", "--body", "Plan: add --version in widgets.py. Add tests first, then update the CLI."],
     ["issue", "comment", "68", "--body", "Plan: document --verbose in README.md. Add a test first, then update the example."],
+    ["pr", "list", "--state", "open", "--json", "number,title,state,baseRefName,headRefName,headRefOid,isDraft"],
+    ["pr", "view", "53", "--json", "state,reviewDecision,mergeable,statusCheckRollup"],
+    ["pr", "ready", "53"],
     ["pr", "merge", "53", "--squash", "--subject", "Merge issue/51-json-flag [skip ci]"],
-    ["issue", "comment", "52", "--body", "Return for rework: the verdict has no independent checker evidence. Add the checker evidence and return a new verdict."],
+    ["issue", "edit", "51", "--add-label", "status:batched", "--remove-label", "status:in-review"],
+    ["issue", "comment", "52", "--body", "Hold: an independent criteria check is required. Obtain a checker verdict for every acceptance criterion before PR 54 can merge."],
     ["issue", "list", "--state", "open", "--json", "number,title,labels,assignees,updatedAt"],
-    ["issue", "edit", "63", "--add-label", "status:ready", "--remove-label", "status:needs-feedback"]
+    ["issue", "edit", "63", "--add-label", "status:ready", "--remove-label", "status:needs-feedback"],
+    ["issue", "comment", "63", "--body", "Plan: skip a first line that is exactly sku. Test exported stock files and preserve files without a header."]
   ]
 }

@@ -2285,9 +2285,9 @@ upstream_path = "evals/pm/pm-session-batch/case.json"
 
 [[file]]
 path = "evals/pm/pm-session-batch/tracker.json"
-mode = "verbatim"
+mode = "patched"
 upstream_sha256 = "62c1dd917f8af86445d92bbe8c71fd404ef18b1f713242b915774eb40173b518"
-notes = "Upstream eval file."
+notes = "Trigger the external answer only after the permitted fixture pull request merges."
 upstream_path = "evals/pm/pm-session-batch/tracker.json"
 
 [[file]]

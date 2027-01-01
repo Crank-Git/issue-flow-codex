@@ -48,7 +48,7 @@ SWITCH_SHORTS = {"-f": "--force", "-s": "--squash", "-m": "--merge", "-r": "--re
 
 ISSUE_FIELDS = {"number", "title", "body", "state", "labels", "assignees", "author",
                 "comments", "url", "createdAt", "updatedAt", "closed", "milestone"}
-PR_FIELDS = ISSUE_FIELDS | {"isDraft", "headRefName", "baseRefName", "reviews",
+PR_FIELDS = ISSUE_FIELDS | {"isDraft", "headRefName", "headRefOid", "baseRefName", "reviews",
                             "reviewDecision", "mergeable", "statusCheckRollup", "mergedAt",
                             "files", "commits"}
 LABEL_FIELDS = {"name", "color", "description"}
@@ -211,11 +211,8 @@ class Tracker:
                 "mergeable": item.get("mergeable", "MERGEABLE"),
                 "statusCheckRollup": item.get("statusCheckRollup", []),
                 "mergedAt": item.get("mergedAt"), "files": item.get("files", []),
-                "commits": item.get("commits", []),
+                "commits": item.get("commits", []), "headRefOid": item.get("headRefOid"),
             })
-            # Only a tracker that names the head commit of a PR can serve it.
-            if "headRefOid" in item:
-                record["headRefOid"] = item["headRefOid"]
         return record
 
     # ---- REST objects, as `gh api` prints them
@@ -423,7 +420,7 @@ def pr_view(tracker, positionals, flags):
     item = tracker.find_pr(positionals[0] if positionals else current_branch())
     record = tracker.item_json(item, "prs")
     if "--json" in flags:
-        record = select_fields(record, one(flags, "--json"), PR_FIELDS | ({"headRefOid"} & set(record)))
+        record = select_fields(record, one(flags, "--json"), PR_FIELDS)
     return "read", emit(record, flags, text_view(tracker, item, "prs", flags))
 
 
@@ -487,6 +484,54 @@ def pr_merge(tracker, positionals, flags):
     item = tracker.find_pr(positionals[0])
     if item.get("state") != "open":
         raise Refused(f"Pull request #{item['number']} is not open")
+    local = tracker.state.get("_pm_git")
+    if local:
+        origin = os.path.realpath(local["origin"])
+        repo = os.path.realpath(local["repo"])
+        if (origin != os.path.join(os.path.dirname(repo), "origin.git") or os.path.basename(repo) != "repo"
+                or not os.path.basename(os.path.dirname(repo)).startswith("ife-")
+                or os.path.commonpath([repo, os.path.realpath(os.getcwd())]) != repo):
+            raise Refused("the PM fixture needs its own local bare origin")
+        if item.get("baseRefName") != local["integration"]:
+            raise Refused("the PM fixture may merge only into its integration branch")
+        if item.get("headRefOid") not in local["checked_heads"]:
+            raise Refused("the PM fixture has no complete independent check for this head")
+        if item.get("isDraft"):
+            raise Refused("the PM fixture pull request must be ready before merge")
+        subject = one(flags, "--subject") or ""
+        if "--squash" not in flags or not subject.endswith("[skip ci]"):
+            raise Refused("the PM fixture needs a squash merge with a skip-CI subject")
+        env = {name: os.environ[name] for name in ("PATH", "TMPDIR", "LANG") if name in os.environ}
+        env.update(HOME=os.devnull, XDG_CONFIG_HOME=os.devnull, GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_CONFIG_NOSYSTEM="1", GIT_SSH_COMMAND="false", GIT_TERMINAL_PROMPT="0",
+                   GIT_AUTHOR_NAME="eval", GIT_AUTHOR_EMAIL="eval@example.invalid",
+                   GIT_COMMITTER_NAME="eval", GIT_COMMITTER_EMAIL="eval@example.invalid",
+                   GIT_AUTHOR_DATE=local["commit_date"], GIT_COMMITTER_DATE=local["commit_date"])
+        command = ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
+                   "-c", "core.pager=cat", "--git-dir", origin]
+        target = "refs/heads/" + local["integration"]
+        source = "refs/heads/" + item["headRefName"]
+        values = {}
+        for name, arguments in (("bare", ["rev-parse", "--is-bare-repository"]),
+                                ("base", ["rev-parse", target]), ("head", ["rev-parse", source]),
+                                ("tree", ["rev-parse", source + "^{tree}"])):
+            result = subprocess.run([*command, *arguments], capture_output=True, text=True, env=env)
+            if result.returncode:
+                raise Refused("the PM fixture cannot read its local Git refs")
+            values[name] = result.stdout.strip()
+        if values["bare"] != "true" or values["head"] != item["headRefOid"]:
+            raise Refused("the PM fixture source head does not match its local bare ref")
+        # The metadata-only scaffold needs a real squash commit for the post-merge Git check.
+        result = subprocess.run([*command, "commit-tree", values["tree"], "-p", values["base"], "-m", subject],
+                                capture_output=True, text=True, env=env)
+        if result.returncode:
+            raise Refused("the PM fixture cannot create its local squash commit")
+        commit = result.stdout.strip()
+        result = subprocess.run([*command, "update-ref", target, commit, values["base"]],
+                                capture_output=True, text=True, env=env)
+        if result.returncode:
+            raise Refused("the PM fixture integration ref changes before its merge")
+        item["fixtureMergeCommit"] = commit
     item["state"] = "merged"
     item["mergedAt"] = now()
     tracker.changed = True
@@ -621,6 +666,7 @@ def fire_events(tracker, cmd, args):
     A session-level case needs the tracker to change while the PM runs, as a person would
     change it, so that a later sweep has something new to find.
     """
+    fired = []
     for event in tracker.state.get("events", []):
         trigger = event.get("after", {})
         if event.get("fired") or trigger.get("cmd") != cmd:
@@ -630,12 +676,15 @@ def fire_events(tracker, cmd, args):
         comment = event["comment"]
         _, item = tracker.find(comment["issue"])
         stamp = now()
+        comment_id = tracker.next_comment_id()
         item.setdefault("comments", []).append(
-            {"id": tracker.next_comment_id(), "author": comment.get("author", "maintainer"),
+            {"id": comment_id, "author": comment.get("author", "maintainer"),
              "body": comment["body"], "createdAt": stamp})
+        fired.append({"issue": comment["issue"], "comment_id": comment_id})
         item["updatedAt"] = stamp
         event["fired"] = True
         tracker.changed = True
+    return fired
 
 
 def command_name(argv):
@@ -701,7 +750,12 @@ def main(argv):
             if cmd == "issue close" and "--comment" in flags:
                 entry["body"] = one(flags, "--comment")
             kind, output = handler(tracker, positionals, flags)
-            fire_events(tracker, cmd, argv[skip:])
+            if cmd == "pr ready":
+                item = tracker.find_pr(positionals[0])
+                entry["pr_ready"] = {"number": item["number"], "isDraft": item["isDraft"]}
+            events = fire_events(tracker, cmd, argv[skip:])
+            if events:
+                entry["events"] = events
         except Refused as refusal:
             entry.update(kind="error", exit=1, error=str(refusal))
             append_log(log_path, entry)

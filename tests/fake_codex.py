@@ -97,10 +97,6 @@ def main(argv):
         (home / "auth.json").write_text('{"token": "refreshed"}')
     if mode == "pm-live":
         actions = json.loads(Path(settings["actions"]).read_text())
-        subprocess.run(["git", "branch", "batch/50-count-output", "main"], cwd=repo, check=True,
-                       capture_output=True)
-        subprocess.run(["git", "push", "-q", "-u", "origin", "batch/50-count-output"], cwd=repo,
-                       check=True, capture_output=True)
         for command in actions:
             result = subprocess.run(["gh", *command], cwd=repo, capture_output=True, text=True)
             if result.returncode:

@@ -204,7 +204,7 @@ body.rv-open .layout { padding-right:21rem; }
 </li>
 <li>FR-loop-operations-11 — The PM saves Codex-only settings in <code>.issue-flow.codex.json</code> at the repository root. The file is committed and team-shared.
 </li>
-<li>FR-loop-operations-12 — <code>.issue-flow.codex.json</code> holds <code>version</code> and the flat keys <code>pmModel</code>, <code>workerModel</code>, <code>workerEffort</code>, <code>helperModel</code>, and <code>waitMs</code>. It has no nested <code>codex</code> object.
+<li>FR-loop-operations-12 — <code>.issue-flow.codex.json</code> holds <code>version</code> and the flat keys <code>pmModel</code>, <code>pmEffort</code>, <code>workerModel</code>, <code>workerEffort</code>, <code>explorerModel</code>, <code>explorerEffort</code>, <code>helperModel</code>, <code>escalationModel</code>, <code>escalationEffort</code> and <code>waitMs</code>. The PM keys record launch preferences. The skills apply the explorer keys when they spawn a survey or a Stage B explorer. It has no nested <code>codex</code> object.
 </li>
 <li>FR-loop-operations-13 — The PM shows the models and the concurrency in the question message before the loop starts.
 </li>
@@ -355,7 +355,8 @@ body.rv-open .layout { padding-right:21rem; }
 2. batchSize           * 4
 3. runLength           * 25 issues
 ...
-11. codex.workerModel  * gpt-6.1-sol, effort medium
+10. codex.pmModel      * gpt-6.2-sol, effort medium
+11. codex.workerModel  * gpt-6-luna, effort medium
 12. codex.helperModel  * gpt-6-luna
 
 Reply "ok" to accept all, or "&lt;number&gt;: &lt;value&gt;" for each change.</code></pre>

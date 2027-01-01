@@ -12,12 +12,13 @@ Port-only script, the mechanics of the `setup` skill (FR-plugin-packaging-11 to 
 
 `--user` works in `$CODEX_HOME`, or in `~/.codex` when the variable is not set. It
 writes `issue-flow.config.toml`, which `codex -p issue-flow` layers on the user config,
-and copies the role files into `agents/`. It never writes `config.toml`.
+and installs the role files in `agents/` with the model choices in `.issue-flow.codex.json`.
+It never writes `config.toml`.
 `apply --user` writes each missing file. It replaces a file that differs only when
 `--accept` names the file; else it prints the diff and exits 1. In
 `issue-flow.config.toml`, setup owns only `default_permissions`,
 `[features.multi_agent_v2]`, and `[permissions.issue_flow]`. Codex saves its own state
-in the same file, so `check` compares only the owned keys and `apply` keeps every other line.
+in the same file. Setup adds missing PM defaults and keeps each explicit choice.
 
 A rerun keeps a `default_permissions = "issue_flow"` line that the block already holds.
 `--without-default-permissions` drops it. Without either flag, `plan` and `apply` decide
@@ -75,10 +76,12 @@ BLOCK_TEMPLATE = """\
 PERMISSIONS_LINE = 'default_permissions = "issue_flow"'
 # `codex -p issue-flow` layers this file on the user config (codex-harness.md, fact 25).
 USER_PROFILE_FILE = "issue-flow.config.toml"
-# The user-level mode has no run configuration, so it uses the default concurrency.
-USER_PROFILE = (PERMISSIONS_LINE + "\n\n"
-                + FEATURES.format(threads=DEFAULT_CONCURRENCY + THREAD_OVERHEAD) + "\n\n"
-                + PROFILE + "\n")
+PM_DEFAULTS = {"model": "gpt-6.2-sol", "model_reasoning_effort": "medium"}
+# The user profile applies to all projects, so it uses the default concurrency.
+USER_TABLES = FEATURES.format(threads=DEFAULT_CONCURRENCY + THREAD_OVERHEAD) + "\n\n" + PROFILE + "\n"
+USER_PROFILE = (PERMISSIONS_LINE + "\n"
+                + "".join(f'{key} = "{value}"\n' for key, value in PM_DEFAULTS.items()) + "\n"
+                + USER_TABLES)
 
 
 class SetupError(Exception):
@@ -163,11 +166,28 @@ def merge_config(existing, block):
     return prefix + block + "\n" + suffix
 
 
-def apply_models(stem, role, codex):
-    """Set the model keys of a parsed role from the `.issue-flow.codex.json` keys that name it.
+def read_models(directory):
+    """Read the model choices for the setup target."""
+    codex_path = directory / ".issue-flow.codex.json"
+    try:
+        codex = json.loads(codex_path.read_text(encoding="utf-8")) if codex_path.is_file() else {}
+    except json.JSONDecodeError as exc:
+        raise SetupError(f"{codex_path} is not valid JSON: {exc}") from exc
+    if not isinstance(codex, dict):
+        raise SetupError(f"{codex_path} must contain an object")
+    for key in ("workerModel", "workerEffort", "helperModel", "escalationModel", "escalationEffort"):
+        if key in codex and (not isinstance(codex[key], str) or not codex[key].strip()):
+            raise SetupError(f"{codex_path}: {key} must be a nonempty string")
+    return codex
 
-    `workerModel` never reaches the escalation role: it has its own keys.
-    """
+
+def role_text(source, codex):
+    """Use the same model choices for the plan and the check."""
+    stem = source.stem
+    try:
+        role = tomllib.loads(source.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise SetupError(f"role source is not valid TOML: {source}: {exc}") from exc
     if stem == "issue-worker":
         role["model"] = codex.get("workerModel", role["model"])
         role["model_reasoning_effort"] = codex.get("workerEffort", role["model_reasoning_effort"])
@@ -176,30 +196,14 @@ def apply_models(stem, role, codex):
         role["model_reasoning_effort"] = codex.get("escalationEffort", role["model_reasoning_effort"])
     elif stem in ("code-auditor", "deploy-verifier", "review-scribe", "ux-explorer", "ci-watcher"):
         role["model"] = codex.get("helperModel", role["model"])
+    return render_role(role)
 
 
 def plan_files(project, plugin_root, with_default_permissions):
     """Return {relative path: new text} for each file that setup changes."""
-    wanted = {}
-    codex_path = project / ".issue-flow.codex.json"
-    try:
-        codex = json.loads(codex_path.read_text(encoding="utf-8")) if codex_path.is_file() else {}
-    except json.JSONDecodeError as exc:
-        raise SetupError(f".issue-flow.codex.json is not valid JSON: {exc}") from exc
-    if not isinstance(codex, dict):
-        raise SetupError(".issue-flow.codex.json must contain an object")
-    for key in ("workerModel", "workerEffort", "helperModel", "escalationModel", "escalationEffort"):
-        if key in codex and not isinstance(codex[key], str):
-            raise SetupError(f".issue-flow.codex.json: {key} must be a string")
-    for role in sorted((plugin_root / "roles").glob("*.toml")):
-        text = role.read_text(encoding="utf-8")
-        try:
-            parsed = tomllib.loads(text)
-        except tomllib.TOMLDecodeError as exc:
-            raise SetupError(f"role source is not valid TOML: {role}: {exc}") from exc
-        apply_models(role.stem, parsed, codex)
-        text = render_role(parsed)
-        wanted[f".codex/agents/{role.name}"] = text
+    codex = read_models(project)
+    wanted = {f".codex/agents/{role.name}": role_text(role, codex)
+              for role in sorted((plugin_root / "roles").glob("*.toml"))}
 
     config = project / ".codex" / "config.toml"
     existing = config.read_text(encoding="utf-8") if config.is_file() else ""
@@ -258,20 +262,18 @@ def check_report(project, plugin_root):
 
     wanted = sorted((plugin_root / "roles").glob("*.toml"))
     copies = [project / ".codex" / "agents" / r.name for r in wanted]
-    codex_path = project / ".issue-flow.codex.json"
-    codex = json.loads(codex_path.read_text(encoding="utf-8")) if codex_path.is_file() else {}
+    codex = read_models(project)
     matching = 0
     for source, copy in zip(wanted, copies):
         if not copy.is_file():
             continue
+        text = copy.read_text(encoding="utf-8")
         try:
-            source_role = tomllib.loads(source.read_text(encoding="utf-8"))
-            tomllib.loads(copy.read_text(encoding="utf-8"))
+            tomllib.loads(text)
         except tomllib.TOMLDecodeError:
             print(f"setup_project: malformed role copy: {copy}", file=sys.stderr)
-            continue
-        apply_models(source.stem, source_role, codex)
-        matching += render_role(source_role) == copy.read_text(encoding="utf-8")
+        else:
+            matching += role_text(source, codex) == text
     # A present copy that differs is stale even when other copies are absent: Codex loads it.
     present = sum(c.is_file() for c in copies)
     status = "stale" if matching < present else "missing" if present < len(wanted) else "ok"
@@ -316,7 +318,7 @@ def owned_values(data):
             data.get("permissions", {}).get("issue_flow"))
 
 
-def merge_profile(existing):
+def merge_profile(existing, data):
     """Return the user profile text plus each line of `existing` outside the owned keys.
 
     Codex writes folder trust, hook trust, and other state into the profile file. A
@@ -332,9 +334,12 @@ def merge_profile(existing):
                 root.append(line)
         elif not owned:
             kept.append(line)
-    head, rest = USER_PROFILE.split("\n", 1)
+    head = PERMISSIONS_LINE
+    for key, value in PM_DEFAULTS.items():
+        if key not in data:
+            head += f'\n{key} = "{value}"'
     extra_root = "\n".join(root).strip()
-    text = head + ("\n" + extra_root if extra_root else "") + "\n" + rest
+    text = head + ("\n" + extra_root if extra_root else "") + "\n\n" + USER_TABLES
     tail = "\n".join(kept).strip()
     if tail:
         text += "\n" + tail + "\n"
@@ -353,9 +358,10 @@ def user_status(plugin_root):
     The Codex home is `$CODEX_HOME`, else `~/.codex`.
     """
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    codex = read_models(home)
     wanted = {USER_PROFILE_FILE: USER_PROFILE}
     for role in sorted((plugin_root / "roles").glob("*.toml")):
-        wanted[f"agents/{role.name}"] = role.read_text(encoding="utf-8")
+        wanted[f"agents/{role.name}"] = role_text(role, codex) if codex else role.read_text(encoding="utf-8")
     status = {}
     for rel, text in wanted.items():
         path = home / rel
@@ -365,14 +371,14 @@ def user_status(plugin_root):
             # Codex saves its own state in the active profile file (codex-harness.md, fact 29).
             existing = path.read_text(encoding="utf-8")
             try:
-                current = owned_values(tomllib.loads(existing))
-            except tomllib.TOMLDecodeError:
-                current = None
-            if current == owned_values(tomllib.loads(text)):
+                current = tomllib.loads(existing)
+            except tomllib.TOMLDecodeError as exc:
+                raise SetupError(f"cannot merge {rel}: {exc}; repair the file, then rerun") from exc
+            if PM_DEFAULTS.keys() <= current.keys() and owned_values(current) == owned_values(tomllib.loads(text)):
                 status[rel] = "ok"
             else:
                 status[rel] = "stale"
-                wanted[rel] = merge_profile(existing)
+                wanted[rel] = merge_profile(existing, current)
         else:
             status[rel] = "ok" if path.read_text(encoding="utf-8") == text else "stale"
     return home, wanted, status

@@ -42,7 +42,7 @@ wait and returns a verdict.
 - FR-loop-operations-9 — The PM ends its turn after the question message and continues when the operator answers.
 - FR-loop-operations-10 — The PM saves the answers to `.issue-flow.json` with the upstream keys.
 - FR-loop-operations-11 — The PM saves Codex-only settings in `.issue-flow.codex.json` at the repository root. The file is committed and team-shared.
-- FR-loop-operations-12 — `.issue-flow.codex.json` holds `version` and the flat keys `pmModel`, `workerModel`, `workerEffort`, `helperModel`, and `waitMs`. It has no nested `codex` object.
+- FR-loop-operations-12 — `.issue-flow.codex.json` holds `version` and the flat keys `pmModel`, `pmEffort`, `workerModel`, `workerEffort`, `explorerModel`, `explorerEffort`, `helperModel`, `escalationModel`, `escalationEffort` and `waitMs`. The PM keys record launch preferences. The skills apply the explorer keys when they spawn a survey or a Stage B explorer. It has no nested `codex` object.
 - FR-loop-operations-13 — The PM shows the models and the concurrency in the question message before the loop starts.
 
 ### Watchers
@@ -162,7 +162,8 @@ issue-flow run configuration (saved answers marked *)
 2. batchSize           * 4
 3. runLength           * 25 issues
 ...
-11. codex.workerModel  * gpt-6.1-sol, effort medium
+10. codex.pmModel      * gpt-6.2-sol, effort medium
+11. codex.workerModel  * gpt-6-luna, effort medium
 12. codex.helperModel  * gpt-6-luna
 
 Reply "ok" to accept all, or "<number>: <value>" for each change.

@@ -9,7 +9,7 @@ description: >
   is free. Everything it and its subagents write stays inside its worktree and
   its own scratch directory. Decision-free: never guesses on product questions,
   never merges. Spawned by the issue-flow PM, one per issue.
-model: gpt-6.1-sol
+model: gpt-6-luna
 ---
 
 You are an **issue-worker** — an independent engineer who owns exactly **one** tracker

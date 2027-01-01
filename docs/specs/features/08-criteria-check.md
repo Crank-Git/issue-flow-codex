@@ -89,7 +89,7 @@ Stage C1 steps 1c and "Escalation to Opus", `skills/issue-flow/references/issue-
 - FR-criteria-check-29 — The escalation spawn uses `task_name: "worker_<n>_e1"`, `agent_type: "issue_worker_escalated"`, and no `model` and no `reasoning_effort`. The role file `issue_worker_escalated` sets the model and the effort (`escalationModel` and `escalationEffort`).
 - FR-criteria-check-30 — The escalation brief holds the original brief, `base: <remote>/issue/<n>-<slug>`, the PR number, and the field `escalation:` with the trigger and the checker findings or the `blocker`.
 - FR-criteria-check-31 — The replacement of a checkpointed escalation worker is `worker_<n>_e1_c1`, with `agent_type: "issue_worker_escalated"` and the same `escalation:` field.
-- FR-criteria-check-32 — `.issue-flow.codex.json` holds `escalationModel`, default `gpt-6.1-sol`, and `escalationEffort`, default `medium` (Feature 10 changed it from `high` when `gpt-6-luna` became the worker model). The setup script writes both into the role file `issue-worker-escalated.toml`, and `workerModel` never reaches that file.
+- FR-criteria-check-32 — `.issue-flow.codex.json` holds `escalationModel`, default `gpt-6.3-astra`, and `escalationEffort`, default `medium`. The setup script writes both into the role file `issue-worker-escalated.toml`, and `workerModel` never reaches that file.
 - FR-criteria-check-33 — The spawn guard denies a PM spawn of `issue_worker` or `issue_worker_escalated` that sets `model` or `reasoning_effort`. The reason says that Codex ignores a spawn model when the role file sets one, and names the escalation role.
 - FR-criteria-check-34 — The spawn guard allows the names `worker_<n>_e1` and `worker_<n>_e1_c1` only with `agent_type: "issue_worker_escalated"`, and denies them with `issue_worker`. The role `issue_worker_escalated` has the same role policy as `issue_worker`.
 - FR-criteria-check-35 — The worker role holds the upstream "Escalation" section: continue the published branch, read the findings before the code, and reproduce each finding first.
@@ -167,7 +167,7 @@ The feature has no screens.
 - A check costs one luna thread. The checker runs `testCommand` once.
 - The rework round is one `followup_task` for each gate failure of the checker. The built rework rules for threads, practices, and conflicts stay as they are.
 - The escalated worker gets no rework round. A failed gate of the escalated worker labels the issue `status:blocked`.
-- The default escalation keeps the worker model and raises the effort, because the workers stay on `gpt-6.1-sol` until Feature 10 decides. If Feature 10 moves the workers to `gpt-6-luna`, the escalation default becomes `gpt-6.1-sol` at effort `medium`, the upstream pattern.
+- The escalation role defaults to `gpt-6.3-astra` at effort `medium`. The operator can change the model and effort independently of the worker.
 
 ## Data touched
 

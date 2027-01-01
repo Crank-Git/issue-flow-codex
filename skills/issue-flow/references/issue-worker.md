@@ -40,6 +40,11 @@ the PM never routes is a finding lost.
 
 ## Handoff brief (the only thing the PM passes in)
 
+Before planning, the worker reads the batch issue first through `trusted_text.py`, then reads its
+own issue through the same reader. A standalone worker reads its own issue only. The reader
+must accept each issue. The worker does not use a direct CLI, API, MCP tool or web page for
+issue, pull request, comment or review text.
+
 The PM gives the worker the whole issue in one brief. The brief has no phase limit, no scratch-only limit, and no instruction to wait for a later PM step. The worker returns `checkpoint` only at its turn budget. If the issue needs the browser, the PM launches the worker only when no other browser user is live, at launch, not during the build.
 
 ```

@@ -859,12 +859,13 @@ class WorkerRoleSpawnLimitTextTest(unittest.TestCase):
                 self.assertIn("`$issue-flow:issue-flow`", part)
 
 class CrossCheckFetchTextTest(unittest.TestCase):
-    def test_the_worker_fetches_the_cross_check_with_the_forge_cli(self):
+    def test_the_worker_reads_the_cross_check_through_the_trusted_reader(self):
         root = Path(__file__).resolve().parent.parent
         for path in ("agents/issue-worker.md", "roles/issue-worker.toml"):
             text = " ".join((root / path).read_text().split())
-            self.assertIn("gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body", text, path)
-            self.assertIn("never with a web page fetch", text, path)
+            self.assertIn("trusted_text.py", text, path)
+            self.assertIn("filtered comments", text, path)
+            self.assertNotIn("gh api repos/<owner>/<repo>/issues/comments/<id>", text, path)
 
 
 def step_1c():
@@ -1079,3 +1080,46 @@ class WorktreeCheckResolvesSymlinksTextTest(unittest.TestCase):
         text = agent_section("review-scribe.md", "First, run `git rev-parse", "Read the explorers'")
         self.assertIn("pwd -P", text)
         self.assertIn("symlink", text)
+
+
+class TrustedTrackerTextConsumersTest(unittest.TestCase):
+    def test_pm_reads_issue_text_through_the_trusted_reader(self):
+        text = (SKILL_DIR / "SKILL.md").read_text()
+        self.assertIn("forge.text.read", text)
+        self.assertIn("Before a claim", text)
+        self.assertIn("Before each launch", text)
+        self.assertIn("Do not claim it, change", text)
+        self.assertIn("If acceptance was revoked, do not launch the worker", text)
+
+    def test_worker_reads_the_batch_before_its_issue_through_the_reader(self):
+        text = (SKILL_DIR.parent.parent / "agents/issue-worker.md").read_text()
+        self.assertIn("Read the accepted batch", text)
+        self.assertIn("trusted_text.py", text)
+        self.assertIn("accepted: false", text)
+        self.assertIn("skip the cross-check validation below", text)
+        self.assertLess(text.index("Read the accepted batch"), text.index("Then read your issue"))
+        self.assertNotIn("gh api repos/<owner>/<repo>/issues/comments/<id>", text)
+
+    def test_collaboration_sweep_uses_the_trusted_reader_for_text(self):
+        text = (SKILL_DIR / "references/collaboration.md").read_text()
+        self.assertIn("forge.text.read", text)
+        self.assertNotIn("forge.issue.view <n>", text)
+        self.assertNotIn("forge.pr.view <n>\n", text)
+
+    def test_review_skill_reads_issue_bodies_through_the_reader(self):
+        text = (SKILL_DIR.parent / "project-review/SKILL.md").read_text()
+        self.assertIn("forge.text.read", text)
+
+    def test_tracker_text_consumers_document_reader_fallback_limits(self):
+        text = (SKILL_DIR.parent.parent / "references/forge.md").read_text()
+        self.assertIn("denies direct `gh` and `tea` shell reads", text)
+        self.assertIn("missing CLI", text)
+        self.assertIn("gh issue view <n> --json number,title,state,labels", text)
+        self.assertNotIn("gh issue view <n> --comments", text)
+        self.assertIn("gh pr view <pr> --json state,reviewDecision,mergeable", text)
+        self.assertNotIn("--json state,reviews,mergeable", text)
+
+    def test_mirror_and_spec_skills_read_issue_text_through_the_reader(self):
+        root = SKILL_DIR.parent.parent
+        for path in ("skills/repo-mirror/SKILL.md", "skills/spec-to-issues/SKILL.md"):
+            self.assertIn("forge.text.read", (root / path).read_text(), path)

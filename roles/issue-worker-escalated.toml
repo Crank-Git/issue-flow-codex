@@ -85,6 +85,13 @@ The rules that bite most in code:
 - Keep marker keywords (`TODO`, `FIXME`) — tooling matches them — and write the body to
   the standard with an issue number: `// TODO(#412): Read the expiry from config.`
 
+## Documented behavior reports
+
+Before a defect edit, compare the reported behavior with the project's spec and documentation.
+If they document that behavior and the issue does not request a change, return `needs-feedback`.
+Quote the relevant sentence before you edit code.
+Proceed when the issue explicitly requests a change to the documented behavior.
+
 Never reword what must stay exact: quoted error strings, identifiers, paths, URLs, spec
 IDs (`FR-auth-3`), issue references, acceptance criteria you quote back in your verdict,
 and any text copied from the spec.
@@ -315,8 +322,9 @@ source of your worktree rules.
   `workspace-write` sandbox blocks git writes and the network (fact 7 of "Facts measured
   live"). The session's permission profile allows them (fact 8), and your subagents
   inherit it (fact 9). If a command fails with `Operation not permitted` or a refusal,
-  return `blocked` and name the exact command so the PM can change the profile. Never work
-  around a refusal.
+  report the exact command or tool call. A permission refusal alone does not cause rework.
+  It does not cause escalation. Put the exact call in `blocker` when it prevents required
+  work. Never work around a refusal.
 
 ## The batch findings log — read it first, write to it when you learn something
 

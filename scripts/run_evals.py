@@ -22,6 +22,7 @@ import hashlib
 import fnmatch
 import glob
 import json
+import math
 import os
 import re
 import shlex
@@ -1299,9 +1300,23 @@ def main(argv=None):
                "partial": False, "stop_reason": None, "quota_share": None, "records": []}
     prior_samples = []
     if args.quota_ledger and os.path.isfile(args.quota_ledger):
-        with open(args.quota_ledger, encoding="utf-8") as handle:
-            ledger = json.load(handle)
-        prior_samples = [(row[0], row[1]) for row in ledger.get("samples", [])]
+        try:
+            with open(args.quota_ledger, encoding="utf-8") as handle:
+                ledger = json.load(handle)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            print("error: invalid quota ledger JSON", file=sys.stderr)
+            return 2
+        samples = ledger.get("samples") if isinstance(ledger, dict) else None
+        if not isinstance(samples, list):
+            print("error: invalid quota ledger samples", file=sys.stderr)
+            return 2
+        for index, sample in enumerate(samples):
+            if (not isinstance(sample, list) or len(sample) != 2 or
+                    any(not isinstance(value, (int, float)) or isinstance(value, bool)
+                        or not math.isfinite(value) for value in sample)):
+                print(f"error: invalid quota ledger sample at index {index}", file=sys.stderr)
+                return 2
+            prior_samples.append((sample[0], sample[1]))
     plan = [(case, k) for case in cases for k in range(1, (args.runs or case.get("runs", 1)) + 1)]
     for index, (case, run_number) in enumerate(plan):
         reason = None if args.suite == "pm" else quota_exceeded(results, out, args.max_quota_percent, prior_samples)

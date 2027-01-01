@@ -590,6 +590,26 @@ class QuotaLimitTest(unittest.TestCase):
         self.assertEqual(run_case.call_count, 0)
         self.assertEqual(code, 1)
 
+    def test_corrupt_quota_ledger_json_exits_with_one_error_line(self):
+        ledger = self.out / "quota.json"
+        ledger.write_text("{")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = run_evals.main(["--suite", "worker", "--case", CASE, "--runs", "1",
+                                   "--out", str(self.out / "corrupt"), "--quota-ledger", str(ledger)])
+        self.assertEqual(code, 2)
+        self.assertEqual(stderr.getvalue(), "error: invalid quota ledger JSON\n")
+
+    def test_malformed_quota_ledger_sample_exits_with_one_error_line(self):
+        ledger = self.out / "quota.json"
+        ledger.write_text(json.dumps({"samples": [[10, self.WINDOW], [14]]}))
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = run_evals.main(["--suite", "worker", "--case", CASE, "--runs", "1",
+                                   "--out", str(self.out / "malformed"), "--quota-ledger", str(ledger)])
+        self.assertEqual(code, 2)
+        self.assertEqual(stderr.getvalue(), "error: invalid quota ledger sample at index 1\n")
+
     def test_rejects_a_limit_that_is_not_a_number(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             run_evals.main(["--suite", "worker", "--max-quota-percent", "lots", "--out", str(self.out)])

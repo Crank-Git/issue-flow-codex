@@ -160,7 +160,7 @@ body.rv-open .layout { padding-right:21rem; }
 </ul></aside>
 <main>
 <h1>Feature: Reduce the tokens per batch</h1>
-<p class="meta">Epic 11: Reduce the tokens per batch &nbsp; <span class="badge">issued</span></p>
+<p class="meta">Epic 11: Reduce the tokens per batch &nbsp; <span class="badge">built</span></p>
 <h3 id="context-cost-purpose">Purpose</h3>
 <p>Reduce repeated input for the PM and workers. Preserve the decisions of a complete session. This change extends Features 02, 03, 07, 09 and 10 after the <a href="feature-upstream-022.html">0.22.2 sync</a>.</p>
 <p>At commit <code>99f3d12</code>, the PM manual holds 132,240 bytes. The worker instructions hold 42,464 bytes. The full forge and STE references add 49,732 bytes when a worker reads both. These sizes measure text, not token use. The <a href="page-spend-analysis.html">previous run</a> attributed 37% of input to the PM and 36% to workers.</p>

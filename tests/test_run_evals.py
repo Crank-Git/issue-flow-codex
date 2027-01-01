@@ -547,7 +547,9 @@ class PmSuiteTest(RunnerCase):
 
                 self.assertEqual(code, 1)
                 record = self.results()[0]
-                self.assertEqual(record["outcome"], "fail")
+                self.assertEqual(record["outcome"], "error" if target == "checker" else "fail")
+                if target == "checker":
+                    self.assertIn("independent", record["error"])
                 detail = " ".join(grade["detail"] for grade in record["graders"])
                 self.assertIn("evidence", detail)
 

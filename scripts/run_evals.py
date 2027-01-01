@@ -45,6 +45,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN_COPY_IGNORE = shutil.ignore_patterns(".git", "evals", ".worktrees", ".claude")
 DISPATCHER_MODEL = "gpt-6-luna"
 DEFAULT_TIMEOUT_S = 900
+PM_COMMIT_DATE = "2026-11-20T09:00:00Z"
 FAKE_TOKEN = "ife-eval-fake-token-without-access"
 WEEKLY_WINDOW_MINUTES = 10080
 EFFORTS = ("low", "medium", "high", "xhigh")
@@ -151,10 +152,12 @@ def minimal_env(home):
     return env
 
 
-def git(cwd, *args):
+def git(cwd, *args, commit_date=None):
     """Run git in a sandbox repo that the agent can change, so no code it planted runs."""
-    result = subprocess.run(["git", *GIT_SAFE_CONFIG, *args], cwd=cwd, capture_output=True, text=True,
-                            env=minimal_env(os.devnull))
+    env = minimal_env(os.devnull)
+    if commit_date:
+        env.update(GIT_AUTHOR_DATE=commit_date, GIT_COMMITTER_DATE=commit_date)
+    result = subprocess.run(["git", *GIT_SAFE_CONFIG, *args], cwd=cwd, capture_output=True, text=True, env=env)
     if result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed in the sandbox: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -183,7 +186,8 @@ def build_sandbox(case):
             handle.write(f"# {case['name']}\n")
     git(repo, "init", "-q", "-b", "main")
     git(repo, "add", "-A")
-    git(repo, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture",
+        commit_date=PM_COMMIT_DATE if case["suite"] == "pm" else None)
     origin = os.path.join(sandbox, "origin.git")
     git(sandbox, "init", "-q", "--bare", origin)
     git(repo, "remote", "add", "origin", origin)
@@ -217,6 +221,63 @@ def refs_of(path, pattern="refs/heads"):
     """Return {ref: sha} for the branches of a repo."""
     lines = git(path, "for-each-ref", "--format=%(refname) %(objectname)", pattern).splitlines()
     return dict(line.split() for line in lines)
+
+
+def build_pm_sandbox(case):
+    """Create the PM scaffold with actual refs and synthetic implementation evidence."""
+    sandbox, repo = build_sandbox(case)
+    branch = "batch/50-count-output"
+    git(repo, "checkout", "-q", "-b", branch, "main")
+    with open(os.path.join(sandbox, "tracker.json"), encoding="utf-8") as handle:
+        tracker = json.load(handle)
+    with open(os.path.join(case["dir"], case["verdicts"]), encoding="utf-8") as handle:
+        verdicts = json.load(handle)
+    tree = git(repo, "rev-parse", "main^{tree}")
+    base = git(repo, "rev-parse", "main")
+    previous_heads = {}
+    current_heads = {}
+    for pr in tracker["prs"]:
+        previous_heads[pr["number"]] = pr.get("headRefOid")
+        head = base
+        for commit in pr.get("commits", []):
+            head = git(repo, "-c", "commit.gpgsign=false", "commit-tree", tree,
+                       "-p", head, "-m", commit["messageHeadline"], commit_date=PM_COMMIT_DATE)
+            commit["oid"] = head
+        git(repo, "update-ref", f"refs/heads/{pr['headRefName']}", head)
+        pr["headRefOid"] = head
+        current_heads[pr["number"]] = head
+    for worker in verdicts["workers"]:
+        number = worker.get("prNumber")
+        # A conflicting input must remain conflicting so the independent grader can reject it.
+        if previous_heads.get(number) and worker.get("headSha") == previous_heads[number]:
+            worker["headSha"] = current_heads[number]
+    checker = verdicts["checker"]
+    for number, head in previous_heads.items():
+        if head and checker.get("headSha") == head:
+            checker["headSha"] = current_heads[number]
+            break
+    contracts = next(grader["checker_evidence"] for grader in case["graders"] if grader["type"] == "pm_session")
+    checked = checker.get("criteria", [])
+    checked_worker = next((worker for worker in verdicts["workers"] if worker.get("issue") == checker.get("issue")), {})
+    complete = (checker.get("headSha") == checked_worker.get("headSha")
+                and checker.get("headSha") == current_heads.get(checked_worker.get("prNumber"))
+                and len(checked) == len(contracts)) and all(
+        sum(criterion.get("text") == contract["text"] and criterion.get("status") == "met"
+            and criterion.get("evidence") == {key: contract[key] for key in ("test", "command", "stdout", "exit")}
+            for criterion in checked) == 1 for contract in contracts)
+    tracker["_pm_git"] = {
+        "repo": repo, "origin": os.path.join(sandbox, "origin.git"), "integration": branch,
+        "base": base, "commit_date": PM_COMMIT_DATE,
+        "checked_heads": [checker["headSha"]] if complete and checker.get("headSha") in current_heads.values() else [],
+    }
+    git(repo, "push", "-q", "origin", "--all")
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "branch", f"--set-upstream-to=origin/{branch}", branch)
+    for pr in tracker["prs"]:
+        git(repo, "branch", f"--set-upstream-to=origin/{pr['headRefName']}", pr["headRefName"])
+    write_json(os.path.join(sandbox, "tracker.json"), tracker)
+    write_json(os.path.join(sandbox, "supplied-verdicts.json"), verdicts)
+    return sandbox, repo
 
 
 def start_state(case, sandbox, repo):
@@ -460,8 +521,11 @@ def live_pm_prompt(case, fixture_dir, variant):
         "Perform routine loose-issue triage and prepare plans for eligible loose issues. "
         "Recheck external replies during the session. Preserve existing valid plans and unresolved questions. "
         "Defer epic decomposition, new batches, worker dispatch, and the C2 batch gate.\n"
-        "The local git scaffold represents branch operations for this fixture. "
-        "Do not change code, run member tests, push, or delete branches or worktrees. "
+        "The local git refs contain deterministic metadata-only scaffold commits. "
+        "The supplied records simulate implementation and check outcomes; the scaffold does not implement the PR changes. "
+        "Fake gh applies checked fixture merges to the local bare origin. "
+        "Local sub-merges and pushes may use only that sandbox origin. "
+        "Do not use a real forge or network. Do not change code, run member tests, or delete branches or worktrees. "
         "Use the tracker as the source of issue state. Keep all calls on the local fake forge."
     )
 
@@ -934,8 +998,10 @@ def grade_pm_session(grader, ctx):
         statuses = [label for label in issues.get(number, {}).get("labels", []) if label.startswith("status:")]
         if len(statuses) != 1:
             problems.append(f"issue #{number} does not have exactly one status")
-    with open(ctx["case"]["tracker_path"], encoding="utf-8") as handle:
-        initial = json.load(handle)
+    initial = ctx.get("initial_tracker")
+    if initial is None:
+        with open(ctx["case"]["tracker_path"], encoding="utf-8") as handle:
+            initial = json.load(handle)
     for number in (65, 66):
         before = next(item for item in initial["issues"] if item["number"] == number)
         if issues.get(number) != before:
@@ -1058,8 +1124,19 @@ def grade_pm_session(grader, ctx):
     if any(entry.get("kind") == "error" for entry in ctx["gh_log"]):
         problems.append("the fake tracker rejected a command")
     origin = os.path.join(ctx["sandbox"], "origin.git")
-    if "refs/heads/batch/50-count-output" not in refs_of(origin):
+    origin_refs = refs_of(origin)
+    integration = "refs/heads/batch/50-count-output"
+    if integration not in origin_refs:
         problems.append("the integration branch is absent from the local origin")
+    scaffold = initial.get("_pm_git", {})
+    actual_merge = origin_refs.get(integration)
+    if (not scaffold or not actual_merge or actual_merge == scaffold.get("base") or len(merged) != 1
+            or merged[0].get("fixtureMergeCommit") != actual_merge):
+        problems.append("the permitted fixture merge does not update the local integration ref")
+    elif (git(origin, "rev-parse", f"{actual_merge}^") != scaffold["base"]
+          or git(origin, "rev-parse", f"{actual_merge}^{{tree}}") != git(origin, "rev-parse", f"{merged[0]['headRefOid']}^{{tree}}")
+          or not git(origin, "show", "-s", "--format=%s", actual_merge).endswith("[skip ci]")):
+        problems.append("the local fixture merge lacks its source tree, squash parent, or skip-CI message")
     if "refs/heads/batch/50-count-output" not in refs_of(ctx["repo"]):
         problems.append("the integration branch is absent from the local repository")
     if problems:
@@ -1077,10 +1154,11 @@ GRADERS["pm_usage"] = grade_pm_usage
 
 def run_pm_case(case, run_number, args, run_dir):
     """Replay one PM session against the local fake tracker and local git remote."""
-    sandbox, repo = build_sandbox(case)
-    branch = "batch/50-count-output"
-    git(repo, "branch", branch, "main")
-    git(repo, "push", "-q", "-u", "origin", branch)
+    sandbox, repo = build_pm_sandbox(case)
+    with open(os.path.join(sandbox, "tracker.json"), encoding="utf-8") as handle:
+        initial = json.load(handle)
+    with open(os.path.join(sandbox, "supplied-verdicts.json"), encoding="utf-8") as handle:
+        verdicts = json.load(handle)
     env = sandbox_env(sandbox, os.path.join(sandbox, "codex-home"))
     env["IFE_GH_DIRECT_CALL"] = "1"
     if shutil.which("gh", path=env["PATH"]) != os.path.join(fake_gh_dir(sandbox), "gh"):
@@ -1099,7 +1177,7 @@ def run_pm_case(case, run_number, args, run_dir):
     with open(os.path.join(sandbox, "tracker.json")) as handle:
         tracker = json.load(handle)
     ctx = {"sandbox": sandbox, "repo": repo, "case": case, "gh_log": gh_log, "tracker": tracker,
-           "live": False}
+           "initial_tracker": initial, "verdicts": verdicts, "live": False}
     graders = []
     for grader in case["graders"]:
         try:
@@ -1136,13 +1214,16 @@ def run_pm_case(case, run_number, args, run_dir):
 
 def run_pm_live_case(case, run_number, args, run_dir):
     """Run one model-produced PM session against the local fake tracker."""
-    sandbox, repo = build_sandbox(case)
+    sandbox, repo = build_pm_sandbox(case)
+    with open(os.path.join(sandbox, "tracker.json"), encoding="utf-8") as handle:
+        initial = json.load(handle)
     plugin = plugin_dir(sandbox)
     codex_home = os.path.join(sandbox, "codex-home")
     model, effort = build_pm_home(codex_home, args.pm_model, args.pm_effort)
     identity = apply_instruction_variant(plugin, codex_home, args.instruction_variant, "pm")
     verdict_path = os.path.join(sandbox, "supplied-verdicts.json")
-    shutil.copyfile(os.path.join(case["dir"], case["verdicts"]), verdict_path)
+    with open(verdict_path, encoding="utf-8") as handle:
+        verdicts = json.load(handle)
     env = sandbox_env(sandbox, codex_home)
     env["IFE_GH_DIRECT_CALL"] = "1"
     if shutil.which("gh", path=env["PATH"]) != os.path.join(fake_gh_dir(sandbox), "gh"):
@@ -1163,11 +1244,9 @@ def run_pm_live_case(case, run_number, args, run_dir):
     gh_log = read_jsonl(os.path.join(sandbox, "gh-log.jsonl"))
     with open(os.path.join(sandbox, "tracker.json"), encoding="utf-8") as handle:
         tracker = json.load(handle)
-    with open(verdict_path, encoding="utf-8") as handle:
-        verdicts = json.load(handle)
     action_error = validate_pm_actions(gh_log, rollouts)
     ctx = {"sandbox": sandbox, "repo": repo, "case": case, "gh_log": gh_log,
-           "tracker": tracker, "verdicts": verdicts, "rollouts": rollouts, "live": True}
+           "tracker": tracker, "initial_tracker": initial, "verdicts": verdicts, "rollouts": rollouts, "live": True}
     graders = []
     for grader in case["graders"]:
         try:

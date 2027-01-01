@@ -129,6 +129,18 @@ The fake returns the fixture's head commit, or JSON `null` when the fixture has 
 The supplied worker and checker records are synthetic fixture data. They describe PR-side changes that the base fixture does not contain.
 They report no live test or checker execution. The PM uses them as prior fixture evidence at C1.
 
+Both PM modes create the integration and source branches before the session starts. The local bare origin holds those refs.
+The source branches contain deterministic metadata-only commits. Their trees retain the base fixture code.
+
+The runner replaces consistent template head values in the PR, worker, and checker records with actual commit IDs.
+Conflicting evidence remains conflicting. Local sub-merges and pushes may use only the sandbox's bare origin.
+The task forbids real forge and network calls. It also defers worker dispatch and C2.
+
+For this PM scaffold, fake `gh pr merge` creates a deterministic metadata-only squash commit in the local bare integration branch.
+The fake refuses a source head without complete independent fixture evidence. It also requires the ready state and skip-CI squash form.
+The grader observes the changed ref, parent, and commit message. A normal local fetch and log show that merge.
+Other fake forge cases keep their tracker-only merge behavior.
+
 | C1 requirement | Fixture evidence |
 |---|---|
 | Correct PR and head | Worker branch, PR number, head SHA, and checker head SHA match PR metadata. |

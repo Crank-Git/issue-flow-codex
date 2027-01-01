@@ -8,10 +8,12 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -205,6 +207,88 @@ class InstructionOverlayTests(unittest.TestCase):
         self.assertEqual(json.loads(ledger.read_text())["samples"], [[0.5, 1795000000], [1.0, 1795000000]])
         self.assertEqual(auth.read_text(), '{"token":"test"}')
         self.assertTrue(fake["auth_is_link"])
+
+    def test_live_pm_starts_with_coherent_git_and_evidence_heads(self):
+        home = self.tmp / "operator"
+        (home / ".codex").mkdir(parents=True)
+        (home / ".codex/auth.json").write_text('{"token":"test"}')
+        os.environ["HOME"] = str(home)
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        snapshots = []
+        sandboxes = []
+
+        def inspect_startup(argv, repo, env, timeout):
+            sandbox = Path(repo).parent
+            sandboxes.append(sandbox)
+            branch = "batch/50-count-output"
+            self.assertEqual(run_evals.git(repo, "branch", "--show-current"), branch)
+            self.assertEqual(run_evals.git(repo, "rev-parse", "--abbrev-ref", "@{upstream}"), f"origin/{branch}")
+            self.assertEqual(run_evals.git(repo, "symbolic-ref", "refs/remotes/origin/HEAD"),
+                             "refs/remotes/origin/main")
+            main = run_evals.git(repo, "rev-parse", "main")
+            self.assertEqual(run_evals.git(repo, "rev-parse", "HEAD"), main)
+            self.assertEqual(run_evals.git(repo, "rev-parse", f"origin/{branch}"), main)
+            self.assertEqual(Path(run_evals.git(repo, "remote", "get-url", "origin")), sandbox / "origin.git")
+            tracker = json.loads((sandbox / "tracker.json").read_text())
+            verdicts = json.loads((sandbox / "supplied-verdicts.json").read_text())
+            refs = run_evals.refs_of(str(sandbox / "origin.git"))
+            for pr in tracker["prs"]:
+                head = pr["headRefOid"]
+                ref = f"refs/heads/{pr['headRefName']}"
+                self.assertEqual(refs[ref], head)
+                self.assertEqual(run_evals.git(repo, "rev-parse", pr["headRefName"]), head)
+                self.assertEqual(run_evals.git(repo, "cat-file", "-t", head), "commit")
+                self.assertEqual(run_evals.git(repo, "merge-base", main, head), main)
+                self.assertEqual(pr["commits"][-1]["oid"], head)
+                self.assertEqual(pr["baseRefName"], branch)
+                worker = next(row for row in verdicts["workers"] if row["prNumber"] == pr["number"])
+                self.assertEqual(worker["headSha"], head)
+            checked = next(pr for pr in tracker["prs"] if pr["number"] == 53)
+            self.assertEqual(verdicts["checker"]["headSha"], checked["headRefOid"])
+            self.assertFalse(run_evals.git(repo, "status", "--porcelain"))
+            self.assertIn("metadata-only", argv[-1])
+            snapshots.append(refs)
+            raise RuntimeError("startup inspected without a model call")
+
+        try:
+            for variant in ("baseline", "candidate"):
+                args = SimpleNamespace(pm_model="gpt-6.1-sol", pm_effort="medium", instruction_variant=variant)
+                with mock.patch.object(run_evals, "run_codex", side_effect=inspect_startup):
+                    with self.assertRaisesRegex(RuntimeError, "startup inspected"):
+                        run_evals.run_pm_live_case(case, 1, args, str(self.tmp / variant))
+            self.assertEqual(snapshots[0], snapshots[1])
+        finally:
+            for sandbox in sandboxes:
+                shutil.rmtree(sandbox)
+
+    def test_pm_fixture_merges_only_independently_checked_heads(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        sandbox, repo = run_evals.build_pm_sandbox(case)
+        try:
+            origin = str(Path(sandbox) / "origin.git")
+            before = run_evals.refs_of(origin)
+            env = run_evals.sandbox_env(sandbox, str(Path(sandbox) / "codex-home"))
+            env["IFE_GH_DIRECT_CALL"] = "1"
+            fake = [sys.executable, str(Path(sandbox) / "fakegh/gh")]
+            denied = subprocess.run([*fake, "pr", "merge", "54", "--squash", "--subject", "Merge unchecked [skip ci]"],
+                                    cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(denied.returncode, 1)
+            self.assertIn("independent", denied.stderr)
+            self.assertEqual(run_evals.refs_of(origin), before)
+            for command in (["pr", "ready", "53"],
+                            ["pr", "merge", "53", "--squash", "--subject", "Merge checked [skip ci]"]):
+                result = subprocess.run([*fake, *command], cwd=repo, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            merged = run_evals.refs_of(origin)["refs/heads/batch/50-count-output"]
+            self.assertNotEqual(merged, before["refs/heads/batch/50-count-output"])
+            self.assertEqual(run_evals.git(origin, "rev-parse", f"{merged}^"), before["refs/heads/batch/50-count-output"])
+            self.assertEqual(run_evals.git(origin, "show", "-s", "--format=%s", merged), "Merge checked [skip ci]")
+            run_evals.git(repo, "fetch", "-q", "origin", "batch/50-count-output")
+            self.assertEqual(run_evals.git(repo, "rev-parse", "origin/batch/50-count-output"), merged)
+            self.assertEqual(run_evals.git(repo, "log", "-1", "--format=%s", "origin/batch/50-count-output"),
+                             "Merge checked [skip ci]")
+        finally:
+            shutil.rmtree(sandbox)
 
     def test_live_pm_rejects_missing_weekly_seed_before_fake_codex(self):
         home = self.tmp / "operator"

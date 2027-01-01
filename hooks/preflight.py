@@ -38,6 +38,7 @@ environment at session start.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -179,6 +180,31 @@ def plugin_version():
         return version if isinstance(version, str) and version else None
     except Exception:
         return None
+
+
+def rtk_lines():
+    """Report RTK installation and Codex hook evidence without changing configuration."""
+    executable = shutil.which("rtk")
+    if not executable:
+        return ["- RTK: not installed"]
+    try:
+        version = subprocess.run([executable, "--version"], capture_output=True,
+                                 text=True, timeout=3)
+        if version.returncode:
+            return ["- RTK: installed; hook status uncertain"]
+        show = subprocess.run([executable, "init", "--codex", "--show"],
+                              capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return ["- RTK: installed; hook status uncertain"]
+    if show.returncode:
+        return ["- RTK: installed; hook status uncertain"]
+    if not all(f"{scope} hook:" in show.stdout for scope in ("Global", "Local")):
+        return ["- RTK: installed; hook status uncertain"]
+    scopes = [label for scope, label in (("Global", "globally"), ("Local", "locally"))
+              if f"[ok] {scope} hook:" in show.stdout]
+    if scopes:
+        return [f"- RTK: Codex hook configured {' and '.join(scopes)}; execution unverified"]
+    return ["- RTK: installed; Codex hook not configured"]
 
 
 def version_line(root):
@@ -335,6 +361,7 @@ def digest(cwd, source):
         # A first run has no config yet. The `ran` line must still appear, or the PM
         # reads the silence as "hooks not trusted". No fetch and no forge call here.
         lines = ran_lines(source)
+        lines.extend(rtk_lines())
         if os.environ.get("ISSUE_FLOW_UNATTENDED", "") not in {"", "0"}:
             lines.append("- unattended: STOP (no committed .issue-flow.json)")
         if _truncated:
@@ -350,6 +377,7 @@ def digest(cwd, source):
 
     lines = ran_lines(source)
     lines.append("issue-flow preflight (mechanical facts, gathered by the SessionStart hook):")
+    lines.extend(rtk_lines())
 
     unattended_enabled = bool(os.environ.get("ISSUE_FLOW_UNATTENDED", "") not in {"", "0"})
     unattended = unattended_line(committed_config(root) if unattended_enabled else config)

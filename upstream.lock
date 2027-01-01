@@ -330,7 +330,7 @@ notes = "Port-only file."
 path = "hooks/guard-role.py"
 mode = "new"
 upstream_sha256 = ""
-notes = "port-only: role guard (#18)"
+notes = "Port-only role guard (#18); inspect wrapped shell commands for blocked prefixes (#188)."
 
 [[file]]
 path = "hooks/guard-wait.py"
@@ -354,7 +354,7 @@ notes = "Codex events, `$PLUGIN_ROOT`, spawn and role guard entries, Bash tracke
 path = "hooks/preflight.py"
 mode = "patched"
 upstream_sha256 = "8acb59840b3f773d4a62c5abf6a4d7417d4fd3ac0ec3142e4be6a825f2b7a050"
-notes = "Output wrapper, source and ran lines, plus unattended profile validation in the digest."
+notes = "Output wrapper, source and ran lines, unattended profile validation, and RTK hook state (#188)."
 
 [[file]]
 path = "references/external-apis.md"
@@ -474,7 +474,7 @@ notes = "Docstring paths."
 path = "skills/issue-flow/SKILL.md"
 mode = "rewritten"
 upstream_sha256 = "4e8ad99ffb51ae600269d8170ca15f82ce8b9576d1d61ef0fd0c65de35daf051"
-notes = "Two roles; core invariants; Phase 0; unattended run gate; worker and checker launch; review and merge gates; deployment and recovery. Ported upstream 0.22.2 while preserving Codex role limits, watcher, run budget and permission profile."
+notes = "Two roles; core invariants; Phase 0; unattended run gate; worker and checker launch; review and merge gates; deployment and recovery. Ported upstream 0.22.2 while preserving Codex role limits, watcher, run budget and permission profile. Documents RTK hook evidence (#188)."
 
 [[file]]
 path = "skills/issue-flow/references/batching.md"
@@ -816,7 +816,7 @@ notes = "from upstream scripts/test-mirror-filter.py"
 path = "tests/test_preflight.py"
 mode = "new"
 upstream_sha256 = ""
-notes = "from upstream scripts/test-preflight.py"
+notes = "Upstream preflight tests plus RTK installation and hook-state fixtures (#188)."
 
 [[file]]
 path = "tests/test_render_spec.py"
@@ -882,7 +882,7 @@ notes = "port-only: role policy (#18)"
 path = "tests/test_guard_role.py"
 mode = "new"
 upstream_sha256 = ""
-notes = "port-only: role guard tests (#18)"
+notes = "Port-only role guard tests (#18), including RTK command parity (#188)."
 
 [[file]]
 path = "tests/fixtures/hooks/pre_tool_use_bash.json"
@@ -2088,7 +2088,7 @@ notes = "Upstream 0.22.2 shell read guard. The Codex hook payload uses Bash and 
 path = "tests/test_trusted_text.py"
 mode = "new"
 upstream_sha256 = ""
-notes = "Fake forge tests for the reader and tracker read guard."
+notes = "Fake forge tests for the reader and tracker read guard, including RTK parity (#188)."
 
 [[file]]
 path = "hooks/guard-unattended-merge.py"
@@ -2100,7 +2100,7 @@ notes = "Codex Bash guard for forge-confirmed unattended integration merges."
 path = "tests/test_unattended.py"
 mode = "new"
 upstream_sha256 = ""
-notes = "Recorded payload tests for unattended approval and fake forge merge checks."
+notes = "Recorded payload tests for unattended approval and fake forge merge checks, including RTK parity (#188)."
 
 [[file]]
 path = "evals/worker/worker-bug-already-fixed/case.json"

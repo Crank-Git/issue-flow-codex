@@ -103,9 +103,10 @@ class PreflightTest(unittest.TestCase):
         plain = os.path.join(self.base, "plain")
         subprocess.run(["git", "init", "-q", "-b", "main", plain], check=True)
         out = self.run_hook(dict(PAYLOAD, cwd=plain), plain)
-        self.assertEqual(out.splitlines(), [
+        self.assertEqual(out.splitlines()[:2], [
             f"issue-flow preflight: ran {self.installed()}",
             "issue-flow preflight: source=startup"])
+        self.assertEqual(sum(line.startswith("- RTK:") for line in out.splitlines()), 1)
 
     def test_stops_an_unattended_run_without_a_project_config(self):
         plain = os.path.join(self.base, "unconfigured")
@@ -138,6 +139,51 @@ class PreflightTest(unittest.TestCase):
         out = self.run_hook(dict(PAYLOAD, cwd=self.project), self.project,
                             env={"ISSUE_FLOW_PREFLIGHT": "off"})
         self.assertIsNone(out)
+
+    def test_reports_rtk_absent_when_no_executable_is_available(self):
+        path = os.path.join(self.base, "empty-path")
+        os.makedirs(path)
+        digest = self.run_hook(dict(PAYLOAD, cwd=self.project), self.project,
+                               env={"PATH": path})
+        self.assertIn("- RTK: not installed", digest)
+
+    def test_reports_rtk_installed_without_a_codex_hook(self):
+        digest = self.rtk_digest("[--] Global hook: not found\n[--] Local hook: not found")
+        self.assertIn("- RTK: installed; Codex hook not configured", digest)
+
+    def test_reports_a_configured_rtk_hook_as_unverified(self):
+        digest = self.rtk_digest("[ok] Global hook: /fixture/hooks.json\n"
+                                 "[--] Local hook: not found")
+        self.assertIn("- RTK: Codex hook configured globally; execution unverified", digest)
+
+    def test_reports_a_project_rtk_hook_as_unverified(self):
+        digest = self.rtk_digest("[--] Global hook: not found\n"
+                                 "[ok] Local hook: /fixture/hooks.json")
+        self.assertIn("- RTK: Codex hook configured locally; execution unverified", digest)
+
+    def test_reports_uncertain_rtk_hook_status_once_when_show_fails(self):
+        digest = self.rtk_digest(None)
+        self.assertEqual(digest.count("- RTK: installed; hook status uncertain"), 1)
+
+    def test_reports_uncertain_rtk_hook_status_when_show_output_is_unknown(self):
+        digest = self.rtk_digest("RTK config output changed")
+        self.assertEqual(digest.count("- RTK: installed; hook status uncertain"), 1)
+
+    def rtk_digest(self, show_output):
+        bindir = os.path.join(self.base, "rtk-bin")
+        os.makedirs(bindir)
+        executable = os.path.join(bindir, "rtk")
+        result = "" if show_output is None else f"printf '%s\\n' '{show_output}'\n"
+        with open(executable, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\n"
+                         "if [ \"$1\" = --version ]; then echo 'rtk 1.4.0'; exit 0; fi\n"
+                         "if [ \"$1\" = init ]; then\n"
+                         + result +
+                         ("exit 1\n" if show_output is None else "exit 0\n") +
+                         "fi\nexit 2\n")
+        os.chmod(executable, 0o755)
+        return self.run_hook(dict(PAYLOAD, cwd=self.project), self.project,
+                             env={"PATH": bindir + os.pathsep + os.environ["PATH"]})
 
     def test_reports_the_facts_phase_0_would_re_derive(self):
         digest = self.digest()
@@ -256,9 +302,10 @@ class PreflightTest(unittest.TestCase):
         out = self.run_hook("{not json", self.project)
         self.assertTrue(out.startswith("issue-flow preflight: ran "))
 
-    def test_prints_only_the_ran_line_for_malformed_stdin_outside_a_project(self):
+    def test_reports_rtk_for_malformed_stdin_outside_a_project(self):
         out = self.run_hook("", self.not_a_repo())
-        self.assertEqual(out, f"issue-flow preflight: ran {self.installed()}")
+        self.assertTrue(out.startswith(f"issue-flow preflight: ran {self.installed()}"))
+        self.assertEqual(sum(line.startswith("- RTK:") for line in out.splitlines()), 1)
 
     def test_keeps_the_git_side_digest_when_the_config_is_unreadable(self):
         with open(os.path.join(self.project, ".issue-flow.json"), "w", encoding="utf-8") as handle:

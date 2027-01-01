@@ -108,6 +108,20 @@ writes `docs/specs/` and the project scaffold, and hands off to
 For a repository that already has code, start with `$issue-flow:project-inherit`
 instead.
 
+### Choose models
+
+The `issue-flow` profile starts the PM on `gpt-6.2-sol`. Workers and planning explorers
+use `gpt-6-luna`. Escalations use `gpt-6.3-astra`. All four default to medium effort.
+
+- For the PM, edit `model` and `model_reasoning_effort` in `~/.codex/issue-flow.config.toml`.
+  Setup keeps your choices. For one session, add `-m MODEL -c 'model_reasoning_effort="high"'` to the launch command.
+- For workers and escalations, put your choices in `~/.codex/.issue-flow.codex.json`
+  and rerun user setup. For a single project, use its `.issue-flow.codex.json` and per-project setup.
+- For planning explorers, set `explorerModel` and `explorerEffort` in the project file or tell the planner directly.
+
+If you set `CODEX_HOME`, use it in place of `~/.codex`.
+See [model settings and examples](docs/how-it-works.md#model-choices).
+
 ## Usage
 
 Each upstream skill maps to one Codex invocation:

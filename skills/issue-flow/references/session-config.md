@@ -116,8 +116,7 @@ the first digest, and asks only when detection is ambiguous. The mechanics are i
 
 Ask in **one plain-text message**, then end your turn. The operator's reply continues
 Phase 0. Number every item. Mark each saved value with `*`. List the options of an item
-on its line. Show the models (`pmModel`, `workerModel`, `helperModel`)
-and the `concurrency` in the message. The reply format is "ok" to accept all, or
+on its line. Show the models, efforts and `concurrency` in the message. The reply format is "ok" to accept all, or
 "<number>: <value>" for each change.
 
 ```
@@ -127,8 +126,11 @@ issue-flow run configuration (saved answers marked *)
 2. batchSize           * 4
 3. runLength           * 25 issues
 ...
+10. pmModel            * gpt-6.2-sol, effort medium
 11. workerModel        * gpt-6-luna, effort medium
 12. helperModel        * gpt-6-luna
+13. explorerModel      * gpt-6-luna, effort medium
+14. escalationModel    * gpt-6.3-astra, effort medium
 
 Reply "ok" to accept all, or "<number>: <value>" for each change.
 ```
@@ -165,7 +167,9 @@ defaults of group 1. Offer "keep saved build practices" as item 1 of group 2.
 
 | Question | Field | Options |
 |---|---|---|
-| Which model runs the PM? | `pmModel` | `gpt-6.1-sol` (default) or another model name |
+| Which model and effort should the PM use at launch? | `pmModel`, `pmEffort` | `gpt-6.2-sol` with `medium` (default) |
+| Which model and effort run planning explorers? | `explorerModel`, `explorerEffort` | `gpt-6-luna` with `medium` (default) |
+| Which model and effort run an escalation? | `escalationModel`, `escalationEffort` | `gpt-6.3-astra` with `medium` (default) |
 | Which model and effort run workers? | `workerModel`, `workerEffort` | `gpt-6-luna` with `medium` (default) |
 | Which model runs helpers? | `helperModel` | `gpt-6-luna` (default) |
 | How long does one wait call last? | `waitMs` | `600000` (default) |
@@ -181,19 +185,34 @@ keeps only upstream keys, in the upstream format.
 | Key | Default | Meaning |
 |---|---|---|
 | `pluginVersion` | installed Codex release | The Codex release that last wrote this file. |
-| `pmModel` | `gpt-6.1-sol` | The model the PM session runs on. |
+| `pmModel` | `gpt-6.2-sol` | Preferred PM model at launch. |
+| `pmEffort` | `medium` | Preferred PM effort at launch. |
+| `explorerModel` | `gpt-6-luna` | Model for surveys and Stage B explorers. |
+| `explorerEffort` | `medium` | Pass this value as `reasoning_effort` on those spawns. |
 | `workerModel` | `gpt-6-luna` | The model each issue-worker runs on. |
 | `workerEffort` | `medium` | The reasoning effort of each issue-worker. |
 | `helperModel` | `gpt-6-luna` | The model of helpers, including the CI watcher. |
-| `escalationModel` | `gpt-6.1-sol` | The model in the role file of the escalation role `issue_worker_escalated` (`worker_<n>_e1` and `worker_<n>_e1_c1`). Setup writes it into that role file. No spawn sets `model`. |
+| `escalationModel` | `gpt-6.3-astra` | The model in the role file of the escalation role `issue_worker_escalated` (`worker_<n>_e1` and `worker_<n>_e1_c1`). Setup writes it into that role file. No spawn sets `model`. |
 | `escalationEffort` | `medium` | The reasoning effort in the role file of `issue_worker_escalated`. Setup writes it into that role file. No spawn sets `reasoning_effort`. |
 | `waitMs` | `600000` | The longest time in milliseconds that one `wait_agent` call blocks. |
 | `runBudgetPercent` | `null` (no budget) | An integer from 1 to 100: the share of the weekly quota that one run may use. The spawn guard denies each new `issue_worker` and `explorer` spawn at that share. When the operator turns the budget on without a value, save `15`. The answer `off` saves `null`. |
 
 ```json
-{ "version": 1, "pluginVersion": "0.1.0", "pmModel": "gpt-6.1-sol", "workerModel": "gpt-6-luna", "workerEffort": "medium",
-  "helperModel": "gpt-6-luna", "escalationModel": "gpt-6.1-sol", "escalationEffort": "medium", "waitMs": 600000, "runBudgetPercent": null }
+{ "version": 1, "pluginVersion": "0.2.0", "pmModel": "gpt-6.2-sol", "pmEffort": "medium",
+  "explorerModel": "gpt-6-luna", "explorerEffort": "medium", "workerModel": "gpt-6-luna", "workerEffort": "medium",
+  "helperModel": "gpt-6-luna", "escalationModel": "gpt-6.3-astra", "escalationEffort": "medium", "waitMs": 600000, "runBudgetPercent": null }
 ```
+
+The PM reads this file after Codex starts. Keep the active model and effort for this session.
+If the operator changes the PM choice, show the launch command with the new values.
+For example, `codex -p issue-flow -a never -m gpt-6.2-sol -c 'model_reasoning_effort="medium"'`.
+For a permanent change, edit `model` and `model_reasoning_effort` in `$CODEX_HOME/issue-flow.config.toml`.
+
+The installed role files decide the worker and escalation models.
+For project choices, run per-project setup before the next session.
+For personal choices, put the role keys in `$CODEX_HOME/.issue-flow.codex.json` and rerun user setup.
+Show any difference between the requested and installed roles before the first worker launch.
+Keep the operator's explicit choices on an upgrade.
 
 The keys are flat. There is no nested `codex` object.
 

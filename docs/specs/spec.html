@@ -366,13 +366,14 @@ body.rv-open .layout { padding-right:21rem; }
 <h3 id="models">Models</h3>
 <div class="table-wrap"><table>
 <tr><th>Thread</th><th>Default model</th><th>Reason</th></tr>
-<tr><td>PM</td><td><code>gpt-6.1-sol</code></td><td>The docs call it the "Latest workhorse". The PM makes every decision.</td></tr>
+<tr><td>PM</td><td><code>gpt-6.2-sol</code>, effort <code>medium</code></td><td>The operator chose Sol for PM decisions.</td></tr>
+<tr><td>planning explorer</td><td><code>gpt-6-luna</code>, effort <code>medium</code></td><td>The explorer reads a bounded area and reports its findings.</td></tr>
 <tr><td>worker</td><td><code>gpt-6-luna</code>, effort <code>medium</code></td><td>A worker writes production code. Feature 10 measured it against <code>gpt-6.1-sol</code>: hidden-test pass rate 100% against 95%, and no case failed on both runs. Results: <code>evals/candidates/150-worker-model/</code> and <code>evals/BASELINE.md</code>. The operator can change it in the run configuration.</td></tr>
 <tr><td>watcher, code_auditor, worker subagents</td><td><code>gpt-6-luna</code></td><td>The docs call it the "most efficient model for focused, high-volume tasks".</td></tr>
 <tr><td>criteria checker</td><td><code>gpt-6-luna</code>, effort <code>medium</code></td><td>The check reads a diff and runs tests. Feature 10 measured it: 10 of 11 cases passed, and the one fail was a dispatcher write error (<code>evals/BASELINE.md</code>).</td></tr>
-<tr><td>escalation worker</td><td><code>gpt-6.1-sol</code>, effort <code>medium</code></td><td>The workers run on <code>gpt-6-luna</code>, so the escalation raises the model (FR-worker-model-eval-27).</td></tr>
+<tr><td>escalation worker</td><td><code>gpt-6.3-astra</code>, effort <code>medium</code></td><td>The operator reserves Astra for the escalation attempt and its checkpoint.</td></tr>
 </table></div>
-<p>Verified against: <code>codex debug models --bundled</code> (0.166.0), https://learn.chatgpt.com/docs/models (retrieved 2026-11-03). The operator changes any model in <code>.issue-flow.json</code> (Feature 03).</p>
+<p>The Codex CLI 0.180.0 model catalog lists <code>medium</code> for all three models. Use <code>issue-flow.config.toml</code> or launch flags for the PM. Use <code>.issue-flow.codex.json</code> for role and explorer choices (Features 01 and 03). The operator can change each default.</p>
 <h3 id="upstream-tracking">Upstream tracking</h3>
 <p>The repository keeps upstream files in the same paths as upstream. <code>upstream.lock</code> records the upstream tag and the port mode of each file. The sync script copies <code>verbatim</code> files. It writes a change list for the other files. <a href="../adr/0002-separate-repo-tracks-upstream.md">ADR 0002</a>.</p>
 <h3 id="planned-changes">Planned changes</h3>
@@ -678,6 +679,8 @@ body.rv-open .layout { padding-right:21rem; }
 <li>2026-11-22 — Operator decision after the worker suites ran again on the fixed brief: the <code>PREPATCH_RUN</code> rule of the <code>verdict</code> grader also accepts "against the base commit" and similar words, and the saved runs are graded again with it. Result: <code>gpt-6-luna</code> 22 of 22, <code>gpt-6.1-sol</code> 18 of 22; hidden tests 100% and 95%. The default <code>workerModel</code> stays <code>gpt-6-luna</code>. With the old rule, condition 2 of the #150 rule failed on <code>worker-easy-low-stock-boundary</code>. <code>evals/BASELINE.md</code> and <code>evals/candidates/150-worker-model/</code> hold the new results.
 </li>
 <li>2026-11-22 — README decision (operator): <code>README.md</code> is exempt from STE, and US English still applies. <code>README.md</code> becomes <code>rewritten</code> in <code>upstream.lock</code>, and the upstream reference body moves to <code>docs/how-it-works.md</code>, changed for Codex. Goal 3 now names the six upstream roles of <code>issue-flow--v0.21.0</code> and the two port roles. The public repository holds no internal host name: the Gitea server comes from <code>GITEA_SERVER_URL</code>.
+</li>
+<li>2027-01-01 — The operator chose Sol 6.2 for the PM, Luna for workers and planning explorers, and Astra 6.3 for escalations. All four default to medium effort. The operator can change each choice. This decision replaces the escalation default from Feature 10.
 </li>
 </ul><nav class="pager">
 <span></span>

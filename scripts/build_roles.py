@@ -31,7 +31,7 @@ CODEX_MODELS = {
     "review_scribe": ("gpt-6.1-sol", "medium"),
     "code_auditor": ("gpt-6-luna", "low"),
     "criteria_checker": ("gpt-6-luna", "medium"),
-    "issue_worker_escalated": ("gpt-6.1-sol", "medium"),
+    "issue_worker_escalated": ("gpt-6.3-astra", "medium"),
 }
 # The escalation role reuses the issue-worker instructions. Codex ignores a spawn `model` when the
 # role file sets one (codex-harness.md fact 31), so the escalation model needs a role file of its own.

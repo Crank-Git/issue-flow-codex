@@ -175,9 +175,11 @@ class VerdictLoopTest(unittest.TestCase):
     def test_the_invariants_give_the_reason_for_the_open_turn(self):
         self.assertIn("does not wake an idle PM", invariants())
 
-    def test_the_pm_runs_on_gpt_6_1_sol_and_roles_declare_their_model(self):
+    def test_the_pm_defaults_to_sol_medium_and_keeps_the_launch_choice(self):
         text = section("SKILL.md", "**Model tiers.**", "## The batch model")
-        self.assertIn("gpt-6.1-sol", text)
+        self.assertIn("gpt-6.2-sol", text)
+        self.assertIn("effort `medium`", text)
+        self.assertIn("operator's choice at launch", text)
         self.assertNotIn("Opus", text)
 
     def test_the_cross_check_step_spawns_an_explorer(self):
@@ -315,9 +317,12 @@ class RunConfigurationTextTest(unittest.TestCase):
         for text in owned:
             self.assertNotIn("AskUserQuestion", text)
 
-    def test_session_config_names_all_five_codex_keys_with_defaults(self):
+    def test_session_config_names_the_model_and_effort_defaults(self):
         text = (SKILL_DIR / "references" / "session-config.md").read_text()
-        for key, default in (("pmModel", "gpt-6.1-sol"), ("workerModel", "gpt-6-luna"),
+        for key, default in (("pmModel", "gpt-6.2-sol"), ("pmEffort", "medium"),
+                             ("explorerModel", "gpt-6-luna"), ("explorerEffort", "medium"),
+                             ("escalationModel", "gpt-6.3-astra"), ("escalationEffort", "medium"),
+                             ("workerModel", "gpt-6-luna"),
                              ("workerEffort", "medium"), ("helperModel", "gpt-6-luna"),
                              ("waitMs", "600000")):
             with self.subTest(key=key):
@@ -626,6 +631,9 @@ class SpecSkillsInterviewTest(unittest.TestCase):
                 self.assertIn('agent_type: "explorer"', text)
                 self.assertIn('fork_turns: "none"', text)
                 self.assertIn('model: "gpt-6-luna"', text)
+                self.assertIn('reasoning_effort: "medium"', text)
+                self.assertIn("explorerModel", text)
+                self.assertIn("explorerEffort", text)
                 self.assertIn("list_agents", text)
                 self.assertIn("current thread", text.lower())
 

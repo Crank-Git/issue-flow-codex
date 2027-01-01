@@ -228,13 +228,17 @@ Why a native plugin beat an external orchestrator: an external script would dupl
 
 | Thread | Default model | Reason |
 |---|---|---|
-| PM | `gpt-6.1-sol` | The docs call it the "Latest workhorse". The PM makes every decision. |
+| PM | `gpt-6.2-sol`, effort `medium` | The operator chose Sol for PM decisions. |
+| planning explorer | `gpt-6-luna`, effort `medium` | The explorer reads a bounded area and reports its findings. |
 | worker | `gpt-6-luna`, effort `medium` | A worker writes production code. Feature 10 measured it against `gpt-6.1-sol`: hidden-test pass rate 100% against 95%, and no case failed on both runs. Results: `evals/candidates/150-worker-model/` and `evals/BASELINE.md`. The operator can change it in the run configuration. |
 | watcher, code_auditor, worker subagents | `gpt-6-luna` | The docs call it the "most efficient model for focused, high-volume tasks". |
 | criteria checker | `gpt-6-luna`, effort `medium` | The check reads a diff and runs tests. Feature 10 measured it: 10 of 11 cases passed, and the one fail was a dispatcher write error (`evals/BASELINE.md`). |
-| escalation worker | `gpt-6.1-sol`, effort `medium` | The workers run on `gpt-6-luna`, so the escalation raises the model (FR-worker-model-eval-27). |
+| escalation worker | `gpt-6.3-astra`, effort `medium` | The operator reserves Astra for the escalation attempt and its checkpoint. |
 
-Verified against: `codex debug models --bundled` (0.166.0), https://learn.chatgpt.com/docs/models (retrieved 2026-11-03). The operator changes any model in `.issue-flow.json` (Feature 03).
+The Codex CLI 0.180.0 model catalog lists `medium` for all three models.
+Use `issue-flow.config.toml` or launch flags for the PM.
+Use `.issue-flow.codex.json` for role and explorer choices (Features 01 and 03).
+The operator can change each default.
 
 ### Upstream tracking
 
@@ -493,3 +497,4 @@ Created by spec-to-issues on 2026-11-03 in `Crank-Git/issue-flow-codex`. Epics 7
 - 2026-11-22 — Operator decision on FR-worker-model-eval-28: the criteria checker stays on `gpt-6-luna`. The worker eval cases now use the upstream brief fix of upstream PR #126 (commit `c7b95d2`): each brief names a single-member batch, so `batch` agrees with `ci: skip`. The 22 changed case files are `patched` in `upstream.lock` until the next upstream tag. The Feature 10 results were measured on the old brief.
 - 2026-11-22 — Operator decision after the worker suites ran again on the fixed brief: the `PREPATCH_RUN` rule of the `verdict` grader also accepts "against the base commit" and similar words, and the saved runs are graded again with it. Result: `gpt-6-luna` 22 of 22, `gpt-6.1-sol` 18 of 22; hidden tests 100% and 95%. The default `workerModel` stays `gpt-6-luna`. With the old rule, condition 2 of the #150 rule failed on `worker-easy-low-stock-boundary`. `evals/BASELINE.md` and `evals/candidates/150-worker-model/` hold the new results.
 - 2026-11-22 — README decision (operator): `README.md` is exempt from STE, and US English still applies. `README.md` becomes `rewritten` in `upstream.lock`, and the upstream reference body moves to `docs/how-it-works.md`, changed for Codex. Goal 3 now names the six upstream roles of `issue-flow--v0.21.0` and the two port roles. The public repository holds no internal host name: the Gitea server comes from `GITEA_SERVER_URL`.
+- 2027-01-01 — The operator chose Sol 6.2 for the PM, Luna for workers and planning explorers, and Astra 6.3 for escalations. All four default to medium effort. The operator can change each choice. This decision replaces the escalation default from Feature 10.

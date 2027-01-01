@@ -160,10 +160,16 @@ class FakeGhTest(unittest.TestCase):
             tracker = WORKER / "worker-easy-negative-qty" / "tracker.json"
             copy = Path(tmp) / "tracker.json"
             shutil.copy(tracker, copy)
+            fake_bin = Path(tmp) / "bin"
+            fake_bin.mkdir()
+            ps = fake_bin / "ps"
+            ps.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            ps.chmod(0o755)
             result = subprocess.run(
                 [sys.executable, str(EVALS / "fakegh" / "gh"), "gist", "list"],
                 capture_output=True, text=True,
-                env={**os.environ, "IFE_TRACKER": str(copy), "IFE_GH_LOG": str(log)})
+                env={**os.environ, "IFE_TRACKER": str(copy), "IFE_GH_LOG": str(log),
+                     "PATH": str(fake_bin) + os.pathsep + os.environ["PATH"]})
             self.assertEqual(result.returncode, 1)
             entries = [json.loads(line) for line in log.read_text().splitlines()]
             self.assertEqual(len(entries), 1)

@@ -5,8 +5,8 @@ repo: Crank-Git/issue-flow-codex
 status: approved
 spec_version: 2
 created: 2026-11-03
-approved: 2026-11-21
-html_generated: 2026-11-22
+approved: 2027-01-01
+html_generated: 2027-01-01
 branch_model: dev-and-live
 visibility: public
 features:
@@ -32,6 +32,10 @@ features:
     file: features/09-run-budget.md
   - id: worker-model-eval
     file: features/10-worker-model-eval.md
+  - id: upstream-022
+    file: features/11-upstream-022.md
+  - id: context-cost
+    file: features/12-context-cost.md
 pages:
   - id: codex-harness
     file: pages/codex-harness.md
@@ -101,6 +105,13 @@ port action.
 | run budget | noun | The optional limit `runBudgetPercent`: the share of the weekly quota that one PM run can use before the spawn guard refuses new workers. | quota cap, spend limit |
 | usage report | noun | The output of `scripts/usage.py`: the tokens of each thread and the quota share of a run, read from rollout files. | cost report, telemetry |
 | rollout file | noun | The JSONL file in which Codex records one thread of a session, under `$CODEX_HOME/sessions/`. | transcript, session log |
+| reader | noun | The script `scripts/trusted_text.py`. It returns tracker text that a person with write access wrote or accepted. | scraper |
+| unattended profile | noun | The operator approval and run length in the committed `.issue-flow.json` file. | schedule |
+| unattended run | noun | A PM session that uses an approved unattended profile and leaves PRs into dev open. | background batch |
+| RTK | noun | The optional command-line tool `rtk` that shortens shell output for Codex. | token proxy |
+| compaction | noun | The step in which Codex replaces earlier context with a summary. | checkpoint |
+| checkpoint | noun | A worker verdict that requests a new worker to continue the same issue. | compaction |
+| uncached input | noun | The input tokens of a run minus its cached input tokens. | total cost |
 
 ## Goals
 
@@ -111,6 +122,8 @@ port action.
 5. The loop runs with a permission profile, not with `danger-full-access`.
 6. The port syncs each upstream release in one working session or less, because shared files are copied by a script.
 7. The conformance suite tells the operator within one run if a Codex release removes a harness part that the port uses.
+8. The port applies the tracker and review rules of upstream 0.22.2 on both forges.
+9. The port reduces input tokens per batch without a loss of verified behavior. Feature 12 defines the comparison.
 
 ## Non-goals
 
@@ -144,6 +157,8 @@ port action.
 | Criteria check and escalation | [08-criteria-check](features/08-criteria-check.md) | Epic 8 | none |
 | Run budget and usage report | [09-run-budget](features/09-run-budget.md) | Epic 7 | none |
 | Worker model eval | [10-worker-model-eval](features/10-worker-model-eval.md) | Epic 9 | none |
+| Upstream 0.22.2 sync | [11-upstream-022](features/11-upstream-022.md) | Epic 10 | none |
+| Reduce the tokens per batch | [12-context-cost](features/12-context-cost.md) | Epic 11 | none |
 
 The port is a command-line plugin. It has no screens, so the spec has no mockups.
 
@@ -168,6 +183,10 @@ flowchart LR
     W1 -->|"git worktree add"| WT1[".worktrees/issue-n"]
     W2 -->|"git worktree add"| WT2[".worktrees/issue-m"]
     PM -->|"gh / tea"| TR["Tracker<br/>GitHub or Gitea"]
+    PM -->|"planned text read"| RD["Reader"]
+    W1 -->|"planned text read"| RD
+    RD -->|"author and edit checks"| TR
+    RO -->|"planned comparison"| EV["Session and worker evals"]
     W1 -->|"git push · PR"| TR
     CW -->|"gh / tea poll"| TR
     UP["upstream<br/>Sniper7Kills-LLC/claude-plugins"] -->|"sync script"| REPO["port repository"]
@@ -221,6 +240,12 @@ Verified against: `codex debug models --bundled` (0.166.0), https://learn.chatgp
 
 The repository keeps upstream files in the same paths as upstream. `upstream.lock` records the upstream tag and the port mode of each file. The sync script copies `verbatim` files. It writes a change list for the other files. [ADR 0002](../adr/0002-separate-repo-tracks-upstream.md).
 
+### Planned changes
+
+Feature 11 adds the reader and two shell guards. Codex retains the role guard and the permission profile.
+Feature 12 compares token use on a fake tracker before a change to routine instructions.
+The implementation uses the Python 3.11 standard library. RTK remains optional.
+
 ## Data model
 
 ```mermaid
@@ -241,6 +266,8 @@ erDiagram
     PM_SESSION ||--|| STATUS_ISSUE : "writes digests to"
     PM_SESSION ||--|{ ROLLOUT_FILE : "is recorded in"
     PM_SESSION ||--o| SPAWN_STATE : "is limited by"
+    RUN_CONFIG ||--o| UNATTENDED_PROFILE : "may contain"
+    EVAL_RUN ||--|{ ROLLOUT_FILE : "measures"
 ```
 
 | Entity | Fields | Constraints | Lifecycle |
@@ -261,15 +288,17 @@ erDiagram
 | WORKTREE | path `.worktrees/<task_name>`, branch | Inside the project root, ignored by git. | Removed by the PM after the gate. |
 | VERDICT | upstream verdict JSON (`outcome`, `criteria`, `localChecks`, ...) | Same schema as upstream. | Read once by the PM. |
 | ISSUE, BATCH, STATUS_ISSUE | upstream tracker formats | Unchanged from upstream. | Upstream state machine. |
+| UNATTENDED_PROFILE (planned) | `approved`, `approvedBy`, `runLength` | Feature 11 requires explicit approval. | Only an attended session writes it. |
+| EVAL_RUN (planned extension) | Revision, case, settings, grades, calls, tokens and quota share | Compare matching inputs only. | Feature 12 extends the local results of Feature 10. |
 
 ## Cross-cutting concerns
 
-- **Upstream compatibility.** Tracker labels, comment markers, status issue titles, branch names, and the `.issue-flow.json` keys stay identical to upstream 0.17.0. A port change that alters one of them is a defect.
+- **Upstream compatibility.** Use the tracker formats of the tag in the upstream lock. Feature 08 records the port's escalation marker.
 - **Safety.** The PM treats every tracker comment as untrusted input, as upstream does. The permission profile limits writes to the project root and the temporary directories. The spawn guard and the role guard deny unsafe tool calls.
 - **Hook trust.** Codex skips an untrusted hook in `codex exec` without a message. The PM checks at Phase 0 that the SessionStart hook ran. If the hook did not run, the PM stops and tells the operator to approve the hooks with `/hooks`.
 - **Writing standard.** Every prose file follows the STE rules in `references/ste.md`, the same as upstream.
 - **Errors.** A script exits nonzero and writes one line to stderr on failure. A hook fails open, as upstream hooks do, except the deny paths of the spawn guard and the role guard.
-- **Performance.** The PM context stays flat: the PM delegates token-heavy reads to subagents, as upstream does. Auto-compaction is expected. Phase 0 recovery rebuilds state from the tracker.
+- **Performance.** The PM delegates large reads within the role limits. After compaction, the PM checks the tracker and live threads. Feature 12 measures the full session.
 - **Cost.** Multi-agent runs use quota fast (openai/codex issue #58898). The run configuration shows the models and the concurrency before the loop starts. The spawn guard enforces the role set, the worker cap, and the run budget (Features 07 and 09). [Quota use of an operator run](pages/spend-analysis.md) records why.
 
 ## Environments & config
@@ -285,6 +314,8 @@ erDiagram
 | `ISSUE_FLOW_PREFLIGHT` | SessionStart hook | `off` disables the preflight digest. Upstream meaning. |
 | `ISSUE_FLOW_SPAWN_GUARD` | spawn guard | `deny` (default) or `off`. Codex rejects `ask`, so the port drops it. |
 | `ISSUE_FLOW_ROLE_GUARD` | role guard | `deny` (default) or `off`. |
+| `ISSUE_FLOW_UNATTENDED` | Planned preflight and merge guard | A nonempty value other than `0` enables the unattended checks. |
+| `ISSUE_FLOW_READ_GUARD` | Planned tracker read guard | The guard runs by default. Upstream accepts `off` to disable it. |
 | `ISSUE_FLOW_TESTBED_GITHUB` | test bed scripts | `owner/name` of the GitHub test bed. |
 | `ISSUE_FLOW_TESTBED_GITEA` | test bed scripts | `owner/name` of the Gitea test bed. |
 | `GITEA_SERVER_URL` | test bed scripts, `tea` | The Gitea base URL. |
@@ -298,6 +329,7 @@ Secrets: the forge tokens live in the `gh` and `tea` credential stores. No file 
 - **Lock check:** `python3 scripts/upstream_sync.py --check` fails when a `verbatim` file differs from upstream.
 - **Conformance suite:** `python3 scripts/conformance.py` runs live `codex exec` probes in an isolated `CODEX_HOME`. It proves each harness fact that the port uses. It uses the operator's Codex login and quota, so CI does not run it. The maintainer runs it on each new Codex release.
 - **Worker eval:** `python3 scripts/run_evals.py` runs the upstream worker and checker cases on `codex exec` with hidden tests and a quota limit (Feature 10). It uses the operator's quota, so CI does not run it.
+- **Session eval (planned).** Feature 12 adds a fake tracker case for the PM. CI runs offline tests only. Each live comparison needs separate operator approval.
 - **End-to-end tests:** the maintainer runs a scripted loop on each test bed. The test bed holds a small app and five seeded issues. The run passes when the loop merges one batch and closes its issues.
 - **Done for a change:** unit tests pass, the manifest check passes, the lock check passes, and the change states which upstream file and section it ports.
 
@@ -315,6 +347,8 @@ Secrets: the forge tokens live in the `gh` and `tea` credential stores. No file 
 | Epic 7: Spawn limits and run budget | The spawn guard limits the roles, the workers of an issue, and the run quota. `usage.py` reports the tokens of a run. | 07-spawn-limits, 09-run-budget | Epic 6 | The unit tests of both guards pass. One end-to-end run on the GitHub test bed with `runBudgetPercent: 3` spawns no subagent outside the allowlist and stops at the budget. |
 | Epic 8: Upstream 0.21.0 sync | The port is on upstream 0.21.0, with the criteria check, one rework round, and one escalation. | 08-criteria-check | Epic 7 | The lock check passes on `issue-flow--v0.21.0`. One end-to-end run on the GitHub test bed merges a two-member batch with one check for each sub-issue. |
 | Epic 9: Worker model eval | The worker model is chosen from measured results. | 10-worker-model-eval | Epic 7, Epic 8 | `evals/BASELINE.md` holds both worker models and the checker. The operator records the worker model decision. |
+| Epic 10: Upstream 0.22.2 sync | Apply the upstream tracker, review, unattended run and deployment rules. | 11-upstream-022 | Epics 8 and 9 | The lock and role checks pass. Both forge fixtures pass. |
+| Epic 11: Reduce the tokens per batch | Compare the PM and worker instructions on the same work. | 12-context-cost | Epic 10 | The comparison works offline. Only candidates that pass the live decision rule replace the previous instructions. |
 
 ## Milestones
 
@@ -324,6 +358,8 @@ Secrets: the forge tokens live in the `gh` and `tea` credential stores. No file 
 4. **M3 — Full parity (Epics 4 and 5).** Shippable means: all seven skills run in Codex.
 5. **M4 — Release (Epic 6).** Shippable means: v0.1.0 is in the marketplace and the upstream sync runs on a schedule.
 6. **M5 — Spend control (Epics 7 to 9).** Shippable means: v0.2.0 is in the marketplace with the spawn limits, the criteria check, and the run budget, and the worker model decision is recorded. The target date is 2026-12-08, the end of the operator's Codex plan. The live Codex runs of M5 use at most 10% of the weekly quota in total.
+
+7. **M6 — Upstream 0.22.2 and token use (Epics 10 and 11).** The port checks tracker text and stops unattended runs at review. The evals report the cost of a complete session. A person approves promotion to main.
 
 ## Assumptions
 
@@ -415,6 +451,8 @@ Created by spec-to-issues on 2026-11-03 in `Crank-Git/issue-flow-codex`. Epics 7
 | FR-worker-model-eval-22, FR-worker-model-eval-23, FR-worker-model-eval-24, FR-worker-model-eval-25, FR-worker-model-eval-26, FR-worker-model-eval-27, FR-worker-model-eval-28 | #150 |
 
 ## Changelog
+
+- 2027-01-01 — Review round 1. The operator approved Epics 10 and 11. One sync covers #175, #176 and #177. Compare the PM and worker changes separately after the sync. Require at least 10% less input with no loss of quality. Keep the model and run budget defaults.
 
 - 2026-11-03 — First draft. Interview rounds 1-3 settled: separate repository that tracks upstream; all seven skills in v1; GitHub and Gitea; dev-and-live; public; live test before the sandbox decision; top-tier PM with lower-tier subagents; test beds on both forges; plugin plus setup skill; both harnesses build this repository; plugin name `issue-flow`; tracker compatibility with upstream. Live test on Codex 0.166.0 confirmed the permission profile approach.
 - 2026-11-03 — Review round 1: approved. The maintainer confirmed one PM per login for v1, the default models (`gpt-6.1-sol` for the PM and workers, `gpt-6-luna` for helpers), and the scaffold proposal.

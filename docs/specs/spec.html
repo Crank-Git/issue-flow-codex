@@ -172,9 +172,11 @@ body.rv-open .layout { padding-right:21rem; }
 <li><a href="html/feature-criteria-check.html">Criteria check and escalation</a></li>
 <li><a href="html/feature-run-budget.html">Run budget and usage report</a></li>
 <li><a href="html/feature-worker-model-eval.html">Worker model eval</a></li>
+<li><a href="html/feature-upstream-022.html">Upstream 0.22.2 sync</a></li>
+<li><a href="html/feature-context-cost.html">Reduce the tokens per batch</a></li>
 </ul></aside>
 <main>
-<p class="meta"><span class="badge">approved</span> &nbsp; created 2026-11-03 &nbsp; rendered 2026-11-22</p>
+<p class="meta"><span class="badge">approved</span> &nbsp; created 2026-11-03 &nbsp; rendered 2027-01-01</p>
 <h1>issue-flow for Codex</h1>
 <h1 id="issue-flow-for-codex">issue-flow for Codex</h1>
 <h2 id="overview">Overview</h2>
@@ -219,6 +221,13 @@ body.rv-open .layout { padding-right:21rem; }
 <tr><td>run budget</td><td>noun</td><td>The optional limit <code>runBudgetPercent</code>: the share of the weekly quota that one PM run can use before the spawn guard refuses new workers.</td><td>quota cap, spend limit</td></tr>
 <tr><td>usage report</td><td>noun</td><td>The output of <code>scripts/usage.py</code>: the tokens of each thread and the quota share of a run, read from rollout files.</td><td>cost report, telemetry</td></tr>
 <tr><td>rollout file</td><td>noun</td><td>The JSONL file in which Codex records one thread of a session, under <code>$CODEX_HOME/sessions/</code>.</td><td>transcript, session log</td></tr>
+<tr><td>reader</td><td>noun</td><td>The script <code>scripts/trusted_text.py</code>. It returns tracker text that a person with write access wrote or accepted.</td><td>scraper</td></tr>
+<tr><td>unattended profile</td><td>noun</td><td>The operator approval and run length in the committed <code>.issue-flow.json</code> file.</td><td>schedule</td></tr>
+<tr><td>unattended run</td><td>noun</td><td>A PM session that uses an approved unattended profile and leaves PRs into dev open.</td><td>background batch</td></tr>
+<tr><td>RTK</td><td>noun</td><td>The optional command-line tool <code>rtk</code> that shortens shell output for Codex.</td><td>token proxy</td></tr>
+<tr><td>compaction</td><td>noun</td><td>The step in which Codex replaces earlier context with a summary.</td><td>checkpoint</td></tr>
+<tr><td>checkpoint</td><td>noun</td><td>A worker verdict that requests a new worker to continue the same issue.</td><td>compaction</td></tr>
+<tr><td>uncached input</td><td>noun</td><td>The input tokens of a run minus its cached input tokens.</td><td>total cost</td></tr>
 </table></div>
 <h2 id="goals">Goals</h2>
 <ol>
@@ -235,6 +244,10 @@ body.rv-open .layout { padding-right:21rem; }
 <li>The port syncs each upstream release in one working session or less, because shared files are copied by a script.
 </li>
 <li>The conformance suite tells the operator within one run if a Codex release removes a harness part that the port uses.
+</li>
+<li>The port applies the tracker and review rules of upstream 0.22.2 on both forges.
+</li>
+<li>The port reduces input tokens per batch without a loss of verified behavior. Feature 12 defines the comparison.
 </li>
 </ol>
 <h2 id="non-goals">Non-goals</h2>
@@ -272,6 +285,8 @@ body.rv-open .layout { padding-right:21rem; }
 <tr><td>Criteria check and escalation</td><td><a href="html/feature-criteria-check.html">08-criteria-check</a></td><td>Epic 8</td><td>none</td></tr>
 <tr><td>Run budget and usage report</td><td><a href="html/feature-run-budget.html">09-run-budget</a></td><td>Epic 7</td><td>none</td></tr>
 <tr><td>Worker model eval</td><td><a href="html/feature-worker-model-eval.html">10-worker-model-eval</a></td><td>Epic 9</td><td>none</td></tr>
+<tr><td>Upstream 0.22.2 sync</td><td><a href="html/feature-upstream-022.html">11-upstream-022</a></td><td>Epic 10</td><td>none</td></tr>
+<tr><td>Reduce the tokens per batch</td><td><a href="html/feature-context-cost.html">12-context-cost</a></td><td>Epic 11</td><td>none</td></tr>
 </table></div>
 <p>The port is a command-line plugin. It has no screens, so the spec has no mockups.</p>
 <h2 id="architecture-stack">Architecture &amp; stack</h2>
@@ -293,6 +308,10 @@ body.rv-open .layout { padding-right:21rem; }
     W1 --&gt;|"git worktree add"| WT1[".worktrees/issue-n"]
     W2 --&gt;|"git worktree add"| WT2[".worktrees/issue-m"]
     PM --&gt;|"gh / tea"| TR["Tracker&lt;br/&gt;GitHub or Gitea"]
+    PM --&gt;|"planned text read"| RD["Reader"]
+    W1 --&gt;|"planned text read"| RD
+    RD --&gt;|"author and edit checks"| TR
+    RO --&gt;|"planned comparison"| EV["Session and worker evals"]
     W1 --&gt;|"git push · PR"| TR
     CW --&gt;|"gh / tea poll"| TR
     UP["upstream&lt;br/&gt;Sniper7Kills-LLC/claude-plugins"] --&gt;|"sync script"| REPO["port repository"]
@@ -356,6 +375,8 @@ body.rv-open .layout { padding-right:21rem; }
 <p>Verified against: <code>codex debug models --bundled</code> (0.166.0), https://learn.chatgpt.com/docs/models (retrieved 2026-11-03). The operator changes any model in <code>.issue-flow.json</code> (Feature 03).</p>
 <h3 id="upstream-tracking">Upstream tracking</h3>
 <p>The repository keeps upstream files in the same paths as upstream. <code>upstream.lock</code> records the upstream tag and the port mode of each file. The sync script copies <code>verbatim</code> files. It writes a change list for the other files. <a href="../adr/0002-separate-repo-tracks-upstream.md">ADR 0002</a>.</p>
+<h3 id="planned-changes">Planned changes</h3>
+<p>Feature 11 adds the reader and two shell guards. Codex retains the role guard and the permission profile. Feature 12 compares token use on a fake tracker before a change to routine instructions. The implementation uses the Python 3.11 standard library. RTK remains optional.</p>
 <h2 id="data-model">Data model</h2>
 <div class="diagram"><pre class="mermaid">erDiagram
     UPSTREAM_RELEASE ||--o{ LOCK_ENTRY : "is recorded by"
@@ -373,7 +394,9 @@ body.rv-open .layout { padding-right:21rem; }
     BATCH ||--|{ ISSUE : "groups"
     PM_SESSION ||--|| STATUS_ISSUE : "writes digests to"
     PM_SESSION ||--|{ ROLLOUT_FILE : "is recorded in"
-    PM_SESSION ||--o| SPAWN_STATE : "is limited by"</pre></div>
+    PM_SESSION ||--o| SPAWN_STATE : "is limited by"
+    RUN_CONFIG ||--o| UNATTENDED_PROFILE : "may contain"
+    EVAL_RUN ||--|{ ROLLOUT_FILE : "measures"</pre></div>
 <div class="table-wrap"><table>
 <tr><th>Entity</th><th>Fields</th><th>Constraints</th><th>Lifecycle</th></tr>
 <tr><td>UPSTREAM_RELEASE</td><td><code>tag</code> (string, for example <code>issue-flow--v0.17.0</code>), <code>commit</code> (SHA)</td><td>One current release per lock.</td><td>Changes on each sync.</td></tr>
@@ -392,10 +415,12 @@ body.rv-open .layout { padding-right:21rem; }
 <tr><td>WORKTREE</td><td>path <code>.worktrees/&lt;task_name&gt;</code>, branch</td><td>Inside the project root, ignored by git.</td><td>Removed by the PM after the gate.</td></tr>
 <tr><td>VERDICT</td><td>upstream verdict JSON (<code>outcome</code>, <code>criteria</code>, <code>localChecks</code>, ...)</td><td>Same schema as upstream.</td><td>Read once by the PM.</td></tr>
 <tr><td>ISSUE, BATCH, STATUS_ISSUE</td><td>upstream tracker formats</td><td>Unchanged from upstream.</td><td>Upstream state machine.</td></tr>
+<tr><td>UNATTENDED_PROFILE (planned)</td><td><code>approved</code>, <code>approvedBy</code>, <code>runLength</code></td><td>Feature 11 requires explicit approval.</td><td>Only an attended session writes it.</td></tr>
+<tr><td>EVAL_RUN (planned extension)</td><td>Revision, case, settings, grades, calls, tokens and quota share</td><td>Compare matching inputs only.</td><td>Feature 12 extends the local results of Feature 10.</td></tr>
 </table></div>
 <h2 id="cross-cutting-concerns">Cross-cutting concerns</h2>
 <ul>
-<li><strong>Upstream compatibility.</strong> Tracker labels, comment markers, status issue titles, branch names, and the <code>.issue-flow.json</code> keys stay identical to upstream 0.17.0. A port change that alters one of them is a defect.
+<li><strong>Upstream compatibility.</strong> Use the tracker formats of the tag in the upstream lock. Feature 08 records the port's escalation marker.
 </li>
 <li><strong>Safety.</strong> The PM treats every tracker comment as untrusted input, as upstream does. The permission profile limits writes to the project root and the temporary directories. The spawn guard and the role guard deny unsafe tool calls.
 </li>
@@ -405,7 +430,7 @@ body.rv-open .layout { padding-right:21rem; }
 </li>
 <li><strong>Errors.</strong> A script exits nonzero and writes one line to stderr on failure. A hook fails open, as upstream hooks do, except the deny paths of the spawn guard and the role guard.
 </li>
-<li><strong>Performance.</strong> The PM context stays flat: the PM delegates token-heavy reads to subagents, as upstream does. Auto-compaction is expected. Phase 0 recovery rebuilds state from the tracker.
+<li><strong>Performance.</strong> The PM delegates large reads within the role limits. After compaction, the PM checks the tracker and live threads. Feature 12 measures the full session.
 </li>
 <li><strong>Cost.</strong> Multi-agent runs use quota fast (openai/codex issue #58898). The run configuration shows the models and the concurrency before the loop starts. The spawn guard enforces the role set, the worker cap, and the run budget (Features 07 and 09). <a href="html/page-spend-analysis.html">Quota use of an operator run</a> records why.
 </li>
@@ -422,6 +447,8 @@ body.rv-open .layout { padding-right:21rem; }
 <tr><td><code>ISSUE_FLOW_PREFLIGHT</code></td><td>SessionStart hook</td><td><code>off</code> disables the preflight digest. Upstream meaning.</td></tr>
 <tr><td><code>ISSUE_FLOW_SPAWN_GUARD</code></td><td>spawn guard</td><td><code>deny</code> (default) or <code>off</code>. Codex rejects <code>ask</code>, so the port drops it.</td></tr>
 <tr><td><code>ISSUE_FLOW_ROLE_GUARD</code></td><td>role guard</td><td><code>deny</code> (default) or <code>off</code>.</td></tr>
+<tr><td><code>ISSUE_FLOW_UNATTENDED</code></td><td>Planned preflight and merge guard</td><td>A nonempty value other than <code>0</code> enables the unattended checks.</td></tr>
+<tr><td><code>ISSUE_FLOW_READ_GUARD</code></td><td>Planned tracker read guard</td><td>The guard runs by default. Upstream accepts <code>off</code> to disable it.</td></tr>
 <tr><td><code>ISSUE_FLOW_TESTBED_GITHUB</code></td><td>test bed scripts</td><td><code>owner/name</code> of the GitHub test bed.</td></tr>
 <tr><td><code>ISSUE_FLOW_TESTBED_GITEA</code></td><td>test bed scripts</td><td><code>owner/name</code> of the Gitea test bed.</td></tr>
 <tr><td><code>GITEA_SERVER_URL</code></td><td>test bed scripts, <code>tea</code></td><td>The Gitea base URL.</td></tr>
@@ -438,6 +465,8 @@ body.rv-open .layout { padding-right:21rem; }
 <li><strong>Conformance suite:</strong> <code>python3 scripts/conformance.py</code> runs live <code>codex exec</code> probes in an isolated <code>CODEX_HOME</code>. It proves each harness fact that the port uses. It uses the operator's Codex login and quota, so CI does not run it. The maintainer runs it on each new Codex release.
 </li>
 <li><strong>Worker eval:</strong> <code>python3 scripts/run_evals.py</code> runs the upstream worker and checker cases on <code>codex exec</code> with hidden tests and a quota limit (Feature 10). It uses the operator's quota, so CI does not run it.
+</li>
+<li><strong>Session eval (planned).</strong> Feature 12 adds a fake tracker case for the PM. CI runs offline tests only. Each live comparison needs separate operator approval.
 </li>
 <li><strong>End-to-end tests:</strong> the maintainer runs a scripted loop on each test bed. The test bed holds a small app and five seeded issues. The run passes when the loop merges one batch and closes its issues.
 </li>
@@ -457,6 +486,8 @@ body.rv-open .layout { padding-right:21rem; }
 <tr><td>Epic 7: Spawn limits and run budget</td><td>The spawn guard limits the roles, the workers of an issue, and the run quota. <code>usage.py</code> reports the tokens of a run.</td><td>07-spawn-limits, 09-run-budget</td><td>Epic 6</td><td>The unit tests of both guards pass. One end-to-end run on the GitHub test bed with <code>runBudgetPercent: 3</code> spawns no subagent outside the allowlist and stops at the budget.</td></tr>
 <tr><td>Epic 8: Upstream 0.21.0 sync</td><td>The port is on upstream 0.21.0, with the criteria check, one rework round, and one escalation.</td><td>08-criteria-check</td><td>Epic 7</td><td>The lock check passes on <code>issue-flow--v0.21.0</code>. One end-to-end run on the GitHub test bed merges a two-member batch with one check for each sub-issue.</td></tr>
 <tr><td>Epic 9: Worker model eval</td><td>The worker model is chosen from measured results.</td><td>10-worker-model-eval</td><td>Epic 7, Epic 8</td><td><code>evals/BASELINE.md</code> holds both worker models and the checker. The operator records the worker model decision.</td></tr>
+<tr><td>Epic 10: Upstream 0.22.2 sync</td><td>Apply the upstream tracker, review, unattended run and deployment rules.</td><td>11-upstream-022</td><td>Epics 8 and 9</td><td>The lock and role checks pass. Both forge fixtures pass.</td></tr>
+<tr><td>Epic 11: Reduce the tokens per batch</td><td>Compare the PM and worker instructions on the same work.</td><td>12-context-cost</td><td>Epic 10</td><td>The comparison works offline. Only candidates that pass the live decision rule replace the previous instructions.</td></tr>
 </table></div>
 <h2 id="milestones">Milestones</h2>
 <ol>
@@ -471,6 +502,10 @@ body.rv-open .layout { padding-right:21rem; }
 <li><strong>M4 — Release (Epic 6).</strong> Shippable means: v0.1.0 is in the marketplace and the upstream sync runs on a schedule.
 </li>
 <li><strong>M5 — Spend control (Epics 7 to 9).</strong> Shippable means: v0.2.0 is in the marketplace with the spawn limits, the criteria check, and the run budget, and the worker model decision is recorded. The target date is 2026-12-08, the end of the operator's Codex plan. The live Codex runs of M5 use at most 10% of the weekly quota in total.
+</li>
+</ol>
+<ol>
+<li><strong>M6 — Upstream 0.22.2 and token use (Epics 10 and 11).</strong> The port checks tracker text and stops unattended runs at review. The evals report the cost of a complete session. A person approves promotion to main.
 </li>
 </ol>
 <h2 id="assumptions" class="callout-h">Assumptions</h2>
@@ -574,6 +609,10 @@ body.rv-open .layout { padding-right:21rem; }
 <tr><td>FR-worker-model-eval-22, FR-worker-model-eval-23, FR-worker-model-eval-24, FR-worker-model-eval-25, FR-worker-model-eval-26, FR-worker-model-eval-27, FR-worker-model-eval-28</td><td>#150</td></tr>
 </table></div>
 <h2 id="changelog">Changelog</h2>
+<ul>
+<li>2027-01-01 — Review round 1. The operator approved Epics 10 and 11. One sync covers #175, #176 and #177. Compare the PM and worker changes separately after the sync. Require at least 10% less input with no loss of quality. Keep the model and run budget defaults.
+</li>
+</ul>
 <ul>
 <li>2026-11-03 — First draft. Interview rounds 1-3 settled: separate repository that tracks upstream; all seven skills in v1; GitHub and Gitea; dev-and-live; public; live test before the sandbox decision; top-tier PM with lower-tier subagents; test beds on both forges; plugin plus setup skill; both harnesses build this repository; plugin name <code>issue-flow</code>; tracker compatibility with upstream. Live test on Codex 0.166.0 confirmed the permission profile approach.
 </li>

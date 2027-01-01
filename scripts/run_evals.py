@@ -404,20 +404,35 @@ def apply_instruction_variant(plugin, codex_home, variant, suite):
         raise CaseError(f"unknown instruction variant {variant!r}")
     root = plugin if suite == "pm" else codex_home
     files = {}
-    for source_rel, target_rel in instruction_targets(suite):
+    targets = instruction_targets(suite)
+    destinations = {os.path.realpath(os.path.join(ROOT, source)): os.path.abspath(os.path.join(root, target))
+                    for source, target in targets}
+    for source_rel, target_rel in targets:
         source = os.path.join(ROOT, source_rel)
         if suite == "pm" and variant == "baseline":
             target_rel = target_rel.replace("evals/candidates/189-pm/", "skills/issue-flow/")
         target = os.path.join(root, target_rel)
         if variant == "candidate":
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            if suite == "worker" and target.endswith(("issue-worker.md", ".toml")):
-                with open(source, encoding="utf-8") as handle:
-                    text = handle.read().replace("../../../../references/", "../../plugin/references/")
-                with open(target, "w", encoding="utf-8") as handle:
-                    handle.write(text)
-            else:
-                shutil.copyfile(source, target)
+            with open(source, encoding="utf-8") as handle:
+                text = handle.read()
+            source_dir = os.path.dirname(source)
+            # The worker manual defines its links from the candidate roles directory.
+            if source_rel == "evals/candidates/190-worker/issue-worker.md":
+                source_dir = os.path.join(source_dir, "roles")
+            for link in set(re.findall(r"\]\(([^)]+)\)", text)):
+                if "://" in link or link.startswith("#"):
+                    continue
+                path, separator, anchor = link.partition("#")
+                resolved = os.path.realpath(os.path.join(source_dir, path))
+                destination = destinations.get(resolved, os.path.join(plugin, os.path.relpath(resolved, ROOT)))
+                relative = os.path.relpath(destination, os.path.dirname(target))
+                text = text.replace(f"]({link})", f"]({relative}{separator}{anchor})")
+            for path in set(re.findall(r"`(references/[^`]+\.md)`", text)):
+                relative = os.path.relpath(os.path.join(plugin, path), os.path.dirname(target))
+                text = text.replace(f"`{path}`", f"[{path}]({relative})")
+            with open(target, "w", encoding="utf-8") as handle:
+                handle.write(text)
         if not os.path.isfile(target):
             continue
         with open(target, "rb") as handle:

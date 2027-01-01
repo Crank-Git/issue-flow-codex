@@ -174,6 +174,8 @@ model usage, and weekly quota telemetry.
 
 Use `--instruction-variant baseline` or `candidate` for a live PM or worker run.
 The record stores the variant, its content digest, and the files it loaded.
+Candidate overlays resolve local links and full reference paths to the sandbox plugin or copied worker instructions.
+The references keep their own relative links inside the sandbox plugin.
 The variant field stays separate from the fixed case and settings evidence.
 The baseline and candidate must use the same model, effort, RTK state, permission profile,
 fixture, fake forge, tool versions, and quota ledger.

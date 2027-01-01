@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -55,6 +56,56 @@ class InstructionOverlayTests(unittest.TestCase):
             self.assertTrue((role.parent / "../forge-worker.md").resolve().is_file())
             self.assertTrue((role.parent / "../../plugin/references/forge.md").resolve().is_file())
             self.assertTrue((home / "agents/issue-worker-escalated.toml").is_file())
+
+    def test_overlay_reference_chains_stay_inside_the_sandbox(self):
+        for suite in ("worker", "pm"):
+            for variant in ("baseline", "candidate"):
+                with self.subTest(suite=suite, variant=variant), tempfile.TemporaryDirectory() as temp:
+                    sandbox = Path(temp).resolve()
+                    plugin = sandbox / "plugin"
+                    shutil.copytree(ROOT, plugin, ignore=run_evals.PLUGIN_COPY_IGNORE)
+                    home = sandbox / "codex-home"
+                    shutil.copytree(plugin / "roles", home / "agents")
+                    shutil.copytree(plugin / "agents", home / "agents", dirs_exist_ok=True)
+                    identity = run_evals.apply_instruction_variant(plugin, home, variant, suite)
+                    root = plugin if suite == "pm" else home
+                    pending = [root / name for name in identity["files"]]
+                    visited = set()
+                    while pending:
+                        source = pending.pop().resolve()
+                        if source in visited:
+                            continue
+                        visited.add(source)
+                        self.assertTrue(source.is_relative_to(sandbox), str(source))
+                        self.assertTrue(source.is_file(), str(source))
+                        if source.suffix not in (".md", ".toml"):
+                            continue
+                        text = source.read_text()
+                        for path in re.findall(r"`([^`]+\.md)`", text):
+                            if path.startswith(str(sandbox)):
+                                pending.append(Path(path))
+                            elif path.startswith("references/"):
+                                pending.append(plugin / path)
+                        for link in re.findall(r"\]\(([^)]+)\)", text):
+                            if "://" in link or link.startswith("#"):
+                                continue
+                            path = link.split("#", 1)[0]
+                            # Baseline roles explicitly resolve links from pluginRoot/agents.
+                            base = source.parent
+                            if variant == "baseline" and source.parent == home / "agents":
+                                base = plugin / "agents"
+                            pending.append(base / path)
+                    self.assertTrue(any(path.name == "forge.md" for path in visited))
+                    self.assertTrue(any(path.name == "ste.md" for path in visited))
+
+    def test_candidate_identity_is_independent_of_the_sandbox_path(self):
+        for suite in ("worker", "pm"):
+            identities = []
+            for name in ("first", "second"):
+                plugin = self.tmp / name / "plugin"
+                home = self.tmp / name / "codex-home"
+                identities.append(run_evals.apply_instruction_variant(plugin, home, "candidate", suite))
+            self.assertEqual(identities[0], identities[1])
 
     def test_live_prompt_omits_fixture_actions_and_expected_grades(self):
         case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]

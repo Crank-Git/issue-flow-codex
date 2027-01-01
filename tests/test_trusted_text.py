@@ -155,6 +155,47 @@ class TrustedTextTest(unittest.TestCase):
         self.assertTrue(result["accepted"])
         self.assertEqual(result["body"], "safe text")
 
+    def test_revokes_gitea_acceptance_after_an_outside_title_edit(self):
+        reader, _ = self.reader("gitea", [
+            ("issues/15", {"body": "outside edit", "title": "Changed report", "state": "open",
+                            "html_url": "https://forge.test/owner/repo/issues/15",
+                            "user": {"login": "outside"}, "labels": [{"name": "status:ready"}]}),
+            ("collaborators/outside/permission", {"permission": "read"}),
+            ("/user", {"login": "operator"}),
+            ("issues/15/timeline?", [
+                {"type": "label", "created_at": "2026-01-01T00:00:00Z", "user": {"login": "writer"},
+                 "label": {"name": "status:ready"}, "body": "1"},
+                {"type": "change_title", "created_at": "2026-01-02T00:00:00Z",
+                 "user": {"login": "outside"}},
+            ]),
+            ("collaborators/writer/permission", {"permission": "write"}),
+            ("issues/15/comments?", []),
+        ])
+
+        result = reader.read(15)
+
+        self.assertFalse(result["accepted"])
+        self.assertIsNone(result["title"])
+
+    def test_withholds_a_gitea_review_from_an_unknown_author(self):
+        reader, _ = self.reader("gitea", [
+            ("issues/16", {"body": "writer body", "title": "Pull request", "state": "open",
+                            "html_url": "https://forge.test/owner/repo/pulls/16",
+                            "pull_request": {"url": "api"}, "user": {"login": "author"}, "labels": []}),
+            ("collaborators/author/permission", {"permission": "write"}),
+            ("issues/16/comments?", []),
+            ("pulls/16/reviews?", [{"id": 4, "body": "hidden review", "state": "REQUEST_CHANGES",
+                                     "user": {"login": "unknown"}, "html_url": "review"}]),
+            ("pulls/16/reviews/4/comments?", []),
+            ("collaborators/unknown/permission", {"permission": "read"}),
+            ("/user", {"login": "operator"}),
+        ])
+
+        result = reader.read(16)
+
+        self.assertEqual(result["comments"], [])
+        self.assertEqual(result["heldBack"], [{"author": "unknown", "kind": "review", "url": "review"}])
+
     def test_withholds_a_github_review_from_an_unknown_author(self):
         reader, _ = self.reader("github", [
             ("issues/11", {"body": "writer body", "title": "Pull request", "state": "open",

@@ -67,10 +67,20 @@ def merge_call(forge, args):
     if forge == "tea" and positionals[:1] == ["m"]:
         form = True
         number_at = 1
+        prefix_at = 1
     else:
         number_at = 2
+        prefix_at = 2
     if not form:
         return None
+    tail = args[prefix_at:]
+    at = 0
+    while at < len(tail):
+        arg = tail[at]
+        flag, equals, _ = arg.partition("=")
+        if arg in {"--help", "-h", "--disable-auto"}:
+            return None
+        at += 1 if equals or flag not in TARGETS[forge] | VALUES[forge] else 2
     number = positionals[number_at:number_at + 1]
     if not number or not re.fullmatch(r"[1-9]\d*", number[0]):
         return ("invalid", [])

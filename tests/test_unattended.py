@@ -120,6 +120,17 @@ class MergeGuardTest(unittest.TestCase):
     def test_allows_a_read_of_a_merge_endpoint(self):
         self.assertIsNone(self.decision("gh api repos/a/b/pulls/52/merge"))
 
+    def test_allows_merge_help_and_auto_merge_disable_forms(self):
+        for command in ("gh pr merge --help", "gh pr merge -h", "gh pr merge 52 --disable-auto",
+                        "tea pr merge --help", "tea pr merge -h", "tea pr merge 52 --disable-auto"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decision(command))
+
+    def test_denies_unsupported_merge_switches(self):
+        for flag in ("--admin", "--rebase", "--auto"):
+            with self.subTest(flag=flag):
+                self.assertIn("numbered", self.decision(f"gh pr merge 52 {flag}"))
+
     def test_denies_a_merge_command_with_extra_positionals(self):
         self.assertIn("numbered", self.decision("gh pr merge 52 53"))
 

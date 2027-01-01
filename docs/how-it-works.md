@@ -570,9 +570,11 @@ python3 scripts/usage.py --session <session-id> --json              # the same r
 - `--session` matches the `session_id` or the `id` of a rollout. `--cwd` selects the rollouts
   of one working directory. `--since` drops the rollouts with no event at or after that time.
 - The table has one row for each thread: its role, its agent path, its model, its model
-  calls, and its input, cached input, output, and reasoning tokens. Rows for each role and
-  the quota share of the weekly quota follow. The root thread is the session itself; in an
-  `$issue-flow:issue-flow` session it is the PM.
+  calls, input, cached input, output, reasoning tokens, compactions, and worker checkpoints.
+  The compaction count is `unknown` when the rollout has no recorded compaction event.
+  A checkpoint counts only when a completed assistant final-answer message contains a JSON
+  verdict with `outcome` set to `checkpoint`. Rows for each role and the quota share follow. The root
+  thread is the session itself; in an `$issue-flow:issue-flow` session it is the PM.
 
 The rollout format is internal to Codex and can change. The script skips any line or shape
 that it does not know.

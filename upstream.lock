@@ -1131,6 +1131,24 @@ upstream_sha256 = ""
 notes = "Port-only file."
 
 [[file]]
+path = "docs/specs/features/11-upstream-022.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Port-only file."
+
+[[file]]
+path = "docs/specs/features/12-context-cost.md"
+mode = "new"
+upstream_sha256 = ""
+notes = "Port-only file."
+
+[[file]]
+path = "docs/specs/html/feature-context-cost.html"
+mode = "new"
+upstream_sha256 = ""
+notes = "Port-only file."
+
+[[file]]
 path = "docs/specs/html/feature-criteria-check.html"
 mode = "new"
 upstream_sha256 = ""
@@ -1144,6 +1162,12 @@ notes = "Port-only file."
 
 [[file]]
 path = "docs/specs/html/feature-spawn-limits.html"
+mode = "new"
+upstream_sha256 = ""
+notes = "Port-only file."
+
+[[file]]
+path = "docs/specs/html/feature-upstream-022.html"
 mode = "new"
 upstream_sha256 = ""
 notes = "Port-only file."

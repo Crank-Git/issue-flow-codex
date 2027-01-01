@@ -1984,7 +1984,7 @@ upstream_path = "evals/checker/checker-partial-hard-error-lines/partial.patch"
 path = "evals/fakegh/gh"
 mode = "patched"
 upstream_sha256 = "b8550d8947ec35d895bca87d906e34647dcac740ee55b09a4428f81008caf477"
-notes = "Allow direct offline runner calls because the sandbox denies parent-process inspection."
+notes = "Allow direct offline runner calls. Keep tracker commands available when the sandbox denies optional parent-process inspection."
 upstream_path = "evals/fakegh/gh"
 
 [[file]]

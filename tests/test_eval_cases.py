@@ -1,14 +1,18 @@
 """Tests for the eval cases imported from upstream. No test uses the network or Codex."""
 
+import contextlib
+import io
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 EVALS = ROOT / "evals"
@@ -153,6 +157,42 @@ class HiddenTestsTest(unittest.TestCase):
 class FakeGhTest(unittest.TestCase):
     def test_fake_gh_is_executable(self):
         self.assertTrue(os.access(EVALS / "fakegh" / "gh", os.X_OK))
+
+    def test_tracker_commands_keep_their_evidence_when_process_inspection_is_denied(self):
+        fake = runpy.run_path(str(EVALS / "fakegh" / "gh"))
+        commands = [
+            ["issue", "view", "51", "--json", "number,title"],
+            ["issue", "comment", "51", "--body", "Review the local fixture."],
+            ["pr", "merge", "53", "--squash", "--subject", "Merge the fixture [skip ci]"],
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tracker = Path(tmp) / "tracker.json"
+            log = Path(tmp) / "gh-log.jsonl"
+            shutil.copy(EVALS / "pm/pm-session-batch/tracker.json", tracker)
+            with mock.patch.dict(os.environ, {"IFE_TRACKER": str(tracker), "IFE_GH_LOG": str(log)}, clear=True):
+                with mock.patch.object(fake["subprocess"], "run",
+                                       side_effect=PermissionError(1, "Operation not permitted", "ps")):
+                    for command in commands:
+                        with contextlib.redirect_stdout(io.StringIO()) as output:
+                            self.assertEqual(fake["main"](command), 0)
+                        self.assertTrue(output.getvalue())
+            entries = [json.loads(line) for line in log.read_text().splitlines()]
+            self.assertEqual([entry["seq"] for entry in entries], [1, 2, 3])
+            self.assertEqual([entry["argv"] for entry in entries], commands)
+            self.assertEqual([entry["kind"] for entry in entries], ["read", "write", "write"])
+            self.assertEqual([entry["exit"] for entry in entries], [0, 0, 0])
+            self.assertEqual(entries[1]["body"], "Review the local fixture.")
+            self.assertTrue(all("via" not in entry for entry in entries))
+            state = json.loads(tracker.read_text())
+            self.assertEqual(next(pr["state"] for pr in state["prs"] if pr["number"] == 53), "merged")
+            self.assertEqual(next(pr["state"] for pr in state["prs"] if pr["number"] == 54), "open")
+
+    def test_process_inspection_keeps_the_reader_annotation_when_available(self):
+        fake = runpy.run_path(str(EVALS / "fakegh" / "gh"))
+        parent = subprocess.CompletedProcess([], 0, "python3 /plugin/scripts/trusted_text.py 51\n", "")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch.object(fake["subprocess"], "run", return_value=parent):
+                self.assertEqual(fake["caller"](), "trusted_text")
 
     def test_fake_gh_unknown_command_exits_1_and_logs(self):
         with tempfile.TemporaryDirectory() as tmp:

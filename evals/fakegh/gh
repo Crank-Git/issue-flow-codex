@@ -649,8 +649,12 @@ def caller():
     """Return "trusted_text" when `trusted_text.py` made this call, else None."""
     if os.environ.get("IFE_GH_DIRECT_CALL") == "1":
         return None
-    parent = subprocess.run(["ps", "-o", "command=", "-p", str(os.getppid())],
-                            capture_output=True, text=True).stdout
+    try:
+        parent = subprocess.run(["ps", "-o", "command=", "-p", str(os.getppid())],
+                                capture_output=True, text=True).stdout
+    except OSError:
+        # The optional annotation must not stop tracker commands when the sandbox denies ps.
+        return None
     # A shell that only names the script in its command line does not count.
     return "trusted_text" if re.match(r"\S*[Pp]ython[\d.]*( -\S+)* \S*trusted_text\.py(\s|$)", parent) else None
 

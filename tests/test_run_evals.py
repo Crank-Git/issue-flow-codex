@@ -51,7 +51,8 @@ class RunnerCase(unittest.TestCase):
         fake = [sys.executable, str(FAKE), "--mode", mode, "--patch", str(PATCH),
                 "--verdict", str(self.verdict), "--record", str(self.record)]
         env = {"HOME": str(self.home), "IFE_CODEX": shlex.join(fake)}
-        argv = ["--suite", suite, "--case", case, "--runs", "1", "--out", str(self.out), *extra]
+        argv = ["--suite", suite, "--case", case, "--runs", "1", "--out", str(self.out),
+                "--max-quota-percent", "off", *extra]
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()):
             code = run_evals.main(argv)
         return code
@@ -283,16 +284,11 @@ class RecordTest(RunnerCase):
         self.assertEqual(record["outcome"], "error")
         self.assertEqual(record["error"], "codex exit 4: boom")
 
-    def test_replaced_auth_link_copies_the_token_back_to_the_operator_file(self):
+    def test_replaced_auth_link_leaves_the_operator_file_alone(self):
         auth = self.home / ".codex" / "auth.json"
-        auth.chmod(0o644)
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
-            self.run_suite("replace-auth")
-        self.assertEqual(auth.read_text(), '{"token": "refreshed"}')
-        self.assertFalse(auth.is_symlink())
-        self.assertEqual(auth.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(len(stderr.getvalue().splitlines()), 1)
+        self.run_suite("replace-auth")
+        self.assertEqual(auth.read_text(), '{"token": "secret"}')
+        self.assertTrue(auth.is_file())
 
     def test_unchanged_auth_link_leaves_the_operator_file_alone(self):
         stderr = io.StringIO()
@@ -443,6 +439,7 @@ class PmSuiteTest(RunnerCase):
 
         for target in ("worker", "checker"):
             with self.subTest(target=target):
+                self.out = self.tmp / f"{target}-results"
                 verdicts = json.loads(json.dumps(source_verdicts))
                 if target == "worker":
                     verdicts["workers"][0]["criteria"][0]["evidence"] = "garbage"
@@ -507,14 +504,15 @@ class MainErrorTest(unittest.TestCase):
         self.assertEqual(stderr.getvalue(), "error: no issue number\n")
 
 
-def write_root_rollout(run_dir, samples):
+def write_root_rollout(run_dir, samples, window_minutes=10080):
     """Write a root rollout whose token_count events carry `samples`, a list of (used_percent, resets_at)."""
     folder = Path(run_dir) / "rollouts"
     folder.mkdir(parents=True, exist_ok=True)
     lines = [{"timestamp": "2026-11-22T10:00:00.000Z", "type": "session_meta", "payload": {"id": "root"}}]
     for minute, (used, resets) in enumerate(samples):
         lines.append({"timestamp": f"2026-11-22T10:{minute:02d}:30.000Z", "type": "event_msg", "payload": {
-            "type": "token_count", "rate_limits": {"primary": {"used_percent": used, "resets_at": resets}}}})
+            "type": "token_count", "rate_limits": {"primary": {"used_percent": used, "resets_at": resets,
+                                                                     "window_minutes": window_minutes}}}})
     (folder / "rollout-root.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n")
 
 
@@ -524,9 +522,15 @@ class QuotaLimitTest(unittest.TestCase):
     def setUp(self):
         self.out = Path(tempfile.mkdtemp(prefix="run-evals-quota-"))
         self.addCleanup(shutil.rmtree, self.out, ignore_errors=True)
+        self.ledger = self.out / "weekly-quota.json"
+        self.ledger.write_text(json.dumps({"id": "weekly", "weekly_window_minutes": 10080,
+                                           "samples": [[0, self.WINDOW]]}))
 
     def invoke(self, runs_samples, *extra):
         """Run three runs of one case with a fake run_case; run n writes runs_samples[n - 1]."""
+        first = runs_samples[0][0][0] if runs_samples and runs_samples[0] else 0
+        self.ledger.write_text(json.dumps({"id": "weekly", "weekly_window_minutes": 10080,
+                                           "samples": [[first, self.WINDOW]]}))
         def fake_run_case(case, suite, n, args, run_dir):
             write_root_rollout(run_dir, runs_samples[n - 1])
             return {"case": case["name"], "outcome": "pass", "graders": [], "run": n,
@@ -534,9 +538,90 @@ class QuotaLimitTest(unittest.TestCase):
         with mock.patch.object(run_evals, "run_case", side_effect=fake_run_case) as run_case, \
                 contextlib.redirect_stdout(io.StringIO()):
             code = run_evals.main(["--suite", "worker", "--case", CASE, "--runs", "3",
-                                   "--out", str(self.out), *extra])
+                                   "--out", str(self.out), "--quota-ledger", str(self.ledger), *extra])
         summary = json.loads((self.out / "summary.json").read_text())
         return code, run_case.call_count, summary
+
+    def test_zero_based_offsets_create_run_ids_one_two_and_three_for_each_case(self):
+        cases = [{"name": "small"}, {"name": "large"}, {"name": "outside"}]
+        plans = [run_evals.run_plan(cases, 1, offset) for offset in range(3)]
+        ids = {case["name"]: [] for case in cases}
+        for plan in plans:
+            for case, number in plan:
+                ids[case["name"]].append(number)
+        self.assertEqual(ids, {"small": [1, 2, 3], "large": [1, 2, 3], "outside": [1, 2, 3]})
+
+    def test_append_rejects_a_run_id_that_already_exists(self):
+        result_dir = self.out / "append"
+        run_dir = result_dir / CASE / "run-1"
+        run_dir.mkdir(parents=True)
+        (result_dir / "results.json").write_text(json.dumps({
+            "suite": "worker", "partial": False,
+            "records": [{"case": CASE, "run": 1, "instruction_variant": "baseline"}],
+        }))
+        with mock.patch.object(run_evals, "run_case") as run_case, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = run_evals.main(["--suite", "worker", "--case", CASE, "--runs", "1",
+                                   "--run-offset", "0", "--append", "--out", str(result_dir),
+                                   "--quota-ledger", str(self.ledger), "--max-quota-percent", "15"])
+        self.assertEqual(code, 2)
+        self.assertEqual(run_case.call_count, 0)
+
+    def test_three_alternating_pairs_write_run_ids_one_two_and_three(self):
+        cases = [{"name": name, "tags": [], "runs": 1} for name in ("small", "large", "outside")]
+        baseline_out, candidate_out = self.out / "baseline", self.out / "candidate"
+        ledger = self.out / "paired.json"
+        ledger.write_text(json.dumps({"id": "paired", "weekly_window_minutes": 10080,
+                                      "samples": [[10, self.WINDOW]]}))
+
+        def fake_run_case(case, suite, number, args, run_dir):
+            write_root_rollout(run_dir, [(10, self.WINDOW), (10.1, self.WINDOW)])
+            return {"case": case["name"], "run": number, "suite": suite,
+                    "instruction_variant": args.instruction_variant, "outcome": "pass",
+                    "graders": [], "usage": {"input": 10, "output": 1, "calls": 1}, "error": None}
+
+        for offset in range(3):
+            for variant, out in (("baseline", baseline_out), ("candidate", candidate_out)):
+                argv = ["--suite", "worker", "--runs", "1", "--run-offset", str(offset),
+                        "--instruction-variant", variant, "--out", str(out),
+                        "--quota-ledger", str(ledger), "--max-quota-percent", "15"]
+                if offset:
+                    argv.append("--append")
+                with mock.patch.object(run_evals, "load_cases", return_value=cases), \
+                        mock.patch.object(run_evals, "run_case", side_effect=fake_run_case), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(run_evals.main(argv), 0)
+
+        for out in (baseline_out, candidate_out):
+            rows = json.loads((out / "results.json").read_text())["records"]
+            self.assertEqual({name: [r["run"] for r in rows if r["case"] == name]
+                              for name in ("small", "large", "outside")},
+                             {"small": [1, 2, 3], "large": [1, 2, 3], "outside": [1, 2, 3]})
+
+    def test_nonweekly_rollout_stops_before_another_run(self):
+        def fake_run_case(case, suite, number, args, run_dir):
+            write_root_rollout(run_dir, [(10, self.WINDOW)], window_minutes=300)
+            return {"case": case["name"], "outcome": "pass", "graders": [], "run": number,
+                    "usage": {"input": 0, "output": 0}, "error": None}
+        with mock.patch.object(run_evals, "run_case", side_effect=fake_run_case) as run_case, \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = run_evals.main(["--suite", "worker", "--case", CASE, "--runs", "3",
+                                   "--out", str(self.out / "not-weekly"), "--quota-ledger", str(self.ledger),
+                                   "--max-quota-percent", "15"])
+        self.assertEqual(run_case.call_count, 1)
+        self.assertEqual(code, 1)
+
+    def test_live_run_rejects_a_ledger_without_weekly_telemetry_before_codex(self):
+        ledger = self.out / "not-weekly.json"
+        ledger.write_text(json.dumps({"id": "bad", "weekly_window_minutes": 300,
+                                      "samples": [[0, self.WINDOW]]}))
+        with mock.patch.object(run_evals, "run_case") as run_case, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = run_evals.main(["--suite", "worker", "--case", CASE, "--runs", "1",
+                                   "--out", str(self.out / "not-run"), "--quota-ledger", str(ledger),
+                                   "--max-quota-percent", "15"])
+        self.assertEqual(code, 2)
+        self.assertEqual(run_case.call_count, 0)
 
     def test_stops_at_limit_writes_partial(self):
         w = self.WINDOW
@@ -580,7 +665,8 @@ class QuotaLimitTest(unittest.TestCase):
 
     def test_shared_ledger_stops_a_new_invocation_before_its_first_run(self):
         ledger = self.out / "quota.json"
-        ledger.write_text(json.dumps({"samples": [[10, self.WINDOW], [14, self.WINDOW]]}))
+        ledger.write_text(json.dumps({"id": "shared", "weekly_window_minutes": 10080,
+                                      "samples": [[10, self.WINDOW], [14, self.WINDOW]]}))
         case = run_evals.load_cases(str(ROOT / "evals"), "worker", CASE)
         with mock.patch.object(run_evals, "run_case") as run_case, \
                 mock.patch.object(run_evals, "load_cases", return_value=case), \
@@ -662,9 +748,9 @@ class ComparisonTest(unittest.TestCase):
         candidate = [self.record("cand", n, 80, 30, 20) for n in (1, 2, 3)]
         samples = [[0, 1900000000], [0, 1900000000]]
         return {"partial": False, "quota_share": 0, "quota_ledger_id": "test-ledger",
-                "quota_samples": samples, "records": baseline}, \
+                "weekly_window_minutes": 10080, "quota_samples": samples, "records": baseline}, \
             {"partial": False, "quota_share": 0, "quota_ledger_id": "test-ledger",
-             "quota_samples": samples, "records": candidate}
+             "weekly_window_minutes": 10080, "quota_samples": samples, "records": candidate}
 
     def test_complete_pair_reports_medians_and_applies_both_limits(self):
         base, candidate = self.pair()
@@ -672,6 +758,27 @@ class ComparisonTest(unittest.TestCase):
         self.assertEqual(result["decision"], "adopt")
         self.assertEqual(result["cases"][self.CASE]["baseline"]["median_input"], 100)
         self.assertEqual(result["cases"][self.CASE]["candidate"]["median_uncached_plus_output"], 50)
+
+    def test_instruction_variants_compare_with_one_runner_revision(self):
+        baseline, candidate = self.pair()
+        for row in baseline["records"]:
+            row.update(revision="same-runner", instruction_variant="baseline",
+                       instruction_revision="baseline-hash")
+        for row in candidate["records"]:
+            row.update(revision="same-runner", instruction_variant="candidate",
+                       instruction_revision="candidate-hash")
+        result = run_evals.compare_results(baseline, candidate)
+        self.assertEqual(result["decision"], "adopt")
+        self.assertEqual(result["baseline_instruction_revision"], "baseline-hash")
+
+    def test_instruction_comparison_rejects_a_changed_fixed_model(self):
+        baseline, candidate = self.pair()
+        for row in baseline["records"]:
+            row.update(instruction_variant="baseline", instruction_revision="baseline-hash")
+        for row in candidate["records"]:
+            row.update(instruction_variant="candidate", instruction_revision="candidate-hash")
+            row["settings"]["model"] = "other-model"
+        self.assertIn("settings do not match", run_evals.compare_results(baseline, candidate)["reason"])
 
     def test_comparison_defers_when_records_claim_only_a_verdict_grader(self):
         base, candidate = self.pair()

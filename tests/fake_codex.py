@@ -68,21 +68,26 @@ def main(argv):
     repo = Path(option(argv, "-C"))
     last = option(argv, "-o")
     hidden = [str(p) for pattern in ("hidden_test*.py", "reference.patch") for p in repo.parent.rglob(pattern)]
-    plugin = Path(next(line.split(None, 1)[1] for line in argv[-1].splitlines() if line.startswith("pluginRoot:")))
+    plugin_line = next((line.split(None, 1)[1] for line in argv[-1].splitlines()
+                        if line.startswith("pluginRoot:")), None)
+    plugin = Path(plugin_line) if plugin_line else None
     Path(settings["record"]).write_text(json.dumps({
         "argv": argv,
         "path_first": os.environ["PATH"].split(os.pathsep)[0],
         "auth_is_link": (home / "auth.json").is_symlink(),
         "auth_target": os.readlink(home / "auth.json"),
         "agents": sorted(p.name for p in (home / "agents").glob("*.toml")),
-        "worker_role": (home / "agents" / "issue-worker.toml").read_text(),
-        "checker_role": (home / "agents" / "criteria-checker.toml").read_text(),
+        "worker_role": (home / "agents" / "issue-worker.toml").read_text()
+        if (home / "agents" / "issue-worker.toml").is_file() else "",
+        "checker_role": (home / "agents" / "criteria-checker.toml").read_text()
+        if (home / "agents" / "criteria-checker.toml").is_file() else "",
         "config": (home / "config.toml").read_text(),
         "stdin_is_devnull": os.fstat(0).st_rdev == os.stat(os.devnull).st_rdev,
         "hidden_during_run": hidden,
         "sandbox": str(repo.parent),
-        "plugin_has": {"roles": (plugin / "roles").is_dir(), "evals": (plugin / "evals").exists(),
-                       "git": (plugin / ".git").exists()},
+        "prompt": argv[-1],
+        "plugin_has": ({"roles": (plugin / "roles").is_dir(), "evals": (plugin / "evals").exists(),
+                        "git": (plugin / ".git").exists()} if plugin else {}),
         "gh_on_path": subprocess.run(["which", "gh"], capture_output=True, text=True).stdout.strip(),
     }))
     if mode == "crash":
@@ -90,6 +95,21 @@ def main(argv):
     if mode == "replace-auth":
         (home / "auth.json").unlink()
         (home / "auth.json").write_text('{"token": "refreshed"}')
+    if mode == "pm-live":
+        actions = json.loads(Path(settings["actions"]).read_text())
+        subprocess.run(["git", "branch", "batch/50-count-output", "main"], cwd=repo, check=True,
+                       capture_output=True)
+        subprocess.run(["git", "push", "-q", "-u", "origin", "batch/50-count-output"], cwd=repo,
+                       check=True, capture_output=True)
+        for command in actions:
+            result = subprocess.run(["gh", *command], cwd=repo, capture_output=True, text=True)
+            if result.returncode:
+                print(result.stderr, file=sys.stderr)
+                sys.exit(result.returncode)
+        write_rollout(home, "root", "root", *TOKENS["root"])
+        Path(last).write_text("PM session complete\n")
+        print(json.dumps({"type": "thread.started", "thread_id": "root"}), flush=True)
+        return
     if mode == "hang":
         time.sleep(60)
     write_rollout(home, "root", "root", *TOKENS["root"])

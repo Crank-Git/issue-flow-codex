@@ -90,8 +90,8 @@ The `:workspace` profile lets an agent read the whole disk. The hidden tests and
 patches stay out of every path named in the brief. The isolated home links `auth.json` from
 `~/.codex/`. It holds `config.toml` with the `issue_flow` permission profile and a copy of
 `roles/*.toml` in `agents/`. If Codex replaces the link with a refreshed token, the runner
-copies that token back to `~/.codex/auth.json` and prints one line. Evidence: [Codex harness
-fact 29](docs/specs/pages/codex-harness.md).
+discards the isolated copy. The runner never writes that token to the operator's auth file.
+Evidence: [Codex harness fact 29](docs/specs/pages/codex-harness.md).
 
 - The dispatcher runs `codex exec -m gpt-6-luna` with `approval_policy="never"` and stdin
   closed. It spawns one `issue_worker` (worker suite) or `criteria_checker` (checker suite)
@@ -120,18 +120,18 @@ rate, and mean input and output tokens take only the runs that are not an `error
 
 ### Quota limit
 
-`--max-quota-percent <p>` stops the runner before a new run when the runs of this invocation
-used `<p>` percent or more of the weekly quota. The default is 3. `off` removes the limit.
-The runner joins the `rate_limits` samples of the root rollouts of the earlier runs, sorts
-them by time, and computes the share with `quota_share` of `scripts/usage.py`.
+`--max-quota-percent <p>` caps the cumulative quota share in the shared ledger. The default
+is 3. `off` removes the limit. A capped live run needs a non-empty ledger seed with a verified
+`weekly_window_minutes` value of `10080` before Codex starts.
+The runner joins the `rate_limits` samples of each root rollout, sorts them by time, and
+computes the share with `quota_share` from `scripts/usage.py`.
 
 When the limit stops the runner, `summary.json` has `"partial": true` and `stop_reason`, and
-the exit code is 1. When the rollouts of run 1 hold no quota sample, the runner stops before
-run 2 and asks for `--max-quota-percent off`.
+the exit code is 1. The runner stops before another run when a rollout has no verified weekly
+sample or when the shared ledger reaches the limit.
 
-The limit is approximate. `used_percent` is a whole number, and the check runs between runs.
-One invocation can use the limit plus one run plus up to 1 point. The share also misses the
-quota that run 1 used before its first sample.
+The limit is approximate because `used_percent` is a whole number. The runner checks after
+each run, so one run can use more than the limit before the runner observes the sample.
 
 ### Compare saved revisions
 
@@ -163,3 +163,52 @@ across the full ledger span. The comparison uses the candidate file's cumulative
 it includes the gap between revision runs. A partial run, missing quota sample or quota stop
 defers the decision. The comparison keeps the baseline when candidate graders fail, median
 input falls by less than 10 percent, or median uncached input plus output increases.
+
+## Live instruction comparison
+
+`--pm-live` runs the PM case with Codex. The PM manual uses the selected instruction variant.
+The PM uses the local fake GitHub CLI, and Codex cannot launch subagents for this run.
+The PM prompt does not include the fixture action list or grader expectations.
+The grader checks tracker state, supplied worker and checker evidence, fake-forge actions,
+model usage, and weekly quota telemetry.
+
+Use `--instruction-variant baseline` or `candidate` for a live PM or worker run.
+The record stores the variant, its content digest, and the files it loaded.
+Candidate overlays resolve local links and full reference paths to the sandbox plugin or copied worker instructions.
+The references keep their own relative links inside the sandbox plugin.
+The variant field stays separate from the fixed case and settings evidence.
+The baseline and candidate must use the same model, effort, RTK state, permission profile,
+fixture, fake forge, tool versions, and quota ledger.
+
+Use the zero-based `--run-offset N --runs 1 --append` options to keep each run in one result file.
+Offset `0` creates run 1. Offset `1` creates run 2. Offset `2` creates run 3.
+Run baseline and candidate at the same offset before you start the next pair.
+The runner refuses an existing result or run directory unless `--append` targets a new run number.
+The shared quota ledger includes every rollout sample across both variants.
+Seed the ledger with `weekly_window_minutes: 10080` and at least one measured weekly sample.
+Use JSON fields `id`, `weekly_window_minutes`, and `samples`.
+The runner checks the weekly window in the live rollout before it records new samples.
+The runner refuses capped live runs before Codex starts when the ledger has no usable weekly seed.
+The runner stops before another run when telemetry is missing or the quota limit is reached.
+The runner marks the result incomplete when the limit is reached or telemetry is missing.
+
+This pilot uses three pairs for the PM session and three pairs for each worker case.
+The worker cases cover small negative quantity, large midnight reporting, and outside findings.
+
+```bash
+python3 scripts/run_evals.py --suite pm --case pm-session-batch --pm-live --instruction-variant baseline --pm-model gpt-6.1-sol --pm-effort medium --max-quota-percent 15 --quota-ledger evals/results/issue212/quota.json --out evals/results/issue212/pm-baseline --runs 1 --run-offset 0 --codex-version 0.180.0
+python3 scripts/run_evals.py --suite pm --case pm-session-batch --pm-live --instruction-variant candidate --pm-model gpt-6.1-sol --pm-effort medium --max-quota-percent 15 --quota-ledger evals/results/issue212/quota.json --out evals/results/issue212/pm-candidate --runs 1 --run-offset 0 --codex-version 0.180.0
+```
+
+Repeat the pair at offsets `1` and `2`. Add `--append` to both commands after offset `0`.
+Use the same quota file for every PM and worker command in the pilot.
+
+For worker pairs, use one output directory per variant for all three cases.
+Pass `--suite worker`, the case name, `--instruction-variant`, `--worker-model gpt-6-luna`,
+`--worker-effort medium`, and the same quota and version options.
+Compare the completed baseline and candidate result files with `scripts/compare_evals.py`.
+The comparison refuses incomplete records, mismatched settings, failed graders, or missing quota evidence.
+
+The PM uses `codex exec --model gpt-6.1-sol --effort medium --no-subagents`.
+Codex CLI 0.180.0 `codex exec --help` documents these options.
+The runner does not run this pilot by default.

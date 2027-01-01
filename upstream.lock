@@ -330,7 +330,7 @@ notes = "Port-only file."
 path = "hooks/guard-role.py"
 mode = "new"
 upstream_sha256 = ""
-notes = "port-only: role guard (#18)"
+notes = "Port-only role guard (#18); inspect wrapped shell commands for blocked prefixes (#188)."
 
 [[file]]
 path = "hooks/guard-wait.py"
@@ -354,7 +354,7 @@ notes = "Codex events, `$PLUGIN_ROOT`, spawn and role guard entries, Bash tracke
 path = "hooks/preflight.py"
 mode = "patched"
 upstream_sha256 = "8acb59840b3f773d4a62c5abf6a4d7417d4fd3ac0ec3142e4be6a825f2b7a050"
-notes = "Output wrapper, source and ran lines, plus unattended profile validation in the digest."
+notes = "Output wrapper, source and ran lines, unattended profile validation, and RTK hook state (#188)."
 
 [[file]]
 path = "references/external-apis.md"
@@ -474,7 +474,7 @@ notes = "Docstring paths."
 path = "skills/issue-flow/SKILL.md"
 mode = "rewritten"
 upstream_sha256 = "4e8ad99ffb51ae600269d8170ca15f82ce8b9576d1d61ef0fd0c65de35daf051"
-notes = "Two roles; core invariants; Phase 0; unattended run gate; worker and checker launch; review and merge gates; deployment and recovery. Ported upstream 0.22.2 while preserving Codex role limits, watcher, run budget and permission profile."
+notes = "Two roles; core invariants; Phase 0; unattended run gate; worker and checker launch; review and merge gates; deployment and recovery. Ported upstream 0.22.2 while preserving Codex role limits, watcher, run budget and permission profile. Documents RTK hook evidence (#188)."
 
 [[file]]
 path = "skills/issue-flow/references/batching.md"
@@ -816,7 +816,7 @@ notes = "from upstream scripts/test-mirror-filter.py"
 path = "tests/test_preflight.py"
 mode = "new"
 upstream_sha256 = ""
-notes = "from upstream scripts/test-preflight.py"
+notes = "Upstream preflight tests plus RTK installation and hook-state fixtures (#188)."
 
 [[file]]
 path = "tests/test_render_spec.py"
@@ -882,7 +882,7 @@ notes = "port-only: role policy (#18)"
 path = "tests/test_guard_role.py"
 mode = "new"
 upstream_sha256 = ""
-notes = "port-only: role guard tests (#18)"
+notes = "Port-only role guard tests (#18), including RTK command parity (#188)."
 
 [[file]]
 path = "tests/fixtures/hooks/pre_tool_use_bash.json"
@@ -1982,9 +1982,9 @@ upstream_path = "evals/checker/checker-partial-hard-error-lines/partial.patch"
 
 [[file]]
 path = "evals/fakegh/gh"
-mode = "verbatim"
+mode = "patched"
 upstream_sha256 = "b8550d8947ec35d895bca87d906e34647dcac740ee55b09a4428f81008caf477"
-notes = "Upstream eval file."
+notes = "Allow direct offline runner calls because the sandbox denies parent-process inspection."
 upstream_path = "evals/fakegh/gh"
 
 [[file]]
@@ -2003,7 +2003,7 @@ notes = "Port-only file."
 path = "scripts/run_evals.py"
 mode = "rewritten"
 upstream_sha256 = "6a088386725f4e9c65e23f9cc795482fcfdcace372f6b10e6d47bcbda22739c2"
-notes = "Runs `codex exec` in an isolated `CODEX_HOME` with the role files of the tree, instead of `claude -p`. The graders `hidden_tests`, `verdict`, `diff_scope`, `gh_log`, `checker_verdict`, `refs_unchanged` are ported. The `llm` and `spawns` graders, the pm suite, and the cost budget are dropped; usage comes from `scripts/usage.py`."
+notes = "Runs `codex exec` in an isolated `CODEX_HOME` with the role files of the tree, instead of `claude -p`. The Codex graders and offline PM suite use port-specific actions. Usage comes from `scripts/usage.py`."
 upstream_path = "scripts/run-evals.py"
 
 [[file]]
@@ -2088,7 +2088,7 @@ notes = "Upstream 0.22.2 shell read guard. The Codex hook payload uses Bash and 
 path = "tests/test_trusted_text.py"
 mode = "new"
 upstream_sha256 = ""
-notes = "Fake forge tests for the reader and tracker read guard."
+notes = "Fake forge tests for the reader and tracker read guard, including RTK parity (#188)."
 
 [[file]]
 path = "hooks/guard-unattended-merge.py"
@@ -2100,7 +2100,7 @@ notes = "Codex Bash guard for forge-confirmed unattended integration merges."
 path = "tests/test_unattended.py"
 mode = "new"
 upstream_sha256 = ""
-notes = "Recorded payload tests for unattended approval and fake forge merge checks."
+notes = "Recorded payload tests for unattended approval and fake forge merge checks, including RTK parity (#188)."
 
 [[file]]
 path = "evals/worker/worker-bug-already-fixed/case.json"
@@ -2227,3 +2227,65 @@ mode = "dropped"
 upstream_sha256 = "7f144839b45837f728133811716adb27c3241f03d3cb1df919bf03385dda6d87"
 notes = "Codex runs the loop with `approval_policy=never`, so workers do not wait for permission prompts. See `scripts/run_evals.py` and the PM skill."
 upstream_path = "issue-flow/hooks/guard-prompt.py"
+
+[[file]]
+path = "evals/pm/_fixture/.github/workflows/ci.yml"
+mode = "verbatim"
+upstream_sha256 = "e4982690dd97fd06aded5377c9b5c81493e4c024a609dcbd7d1c34a8b22fe448"
+notes = "Upstream eval file."
+upstream_path = "evals/pm/_fixture/.github/workflows/ci.yml"
+
+[[file]]
+path = "evals/pm/_fixture/.issue-flow.json"
+mode = "verbatim"
+upstream_sha256 = "3398b44679f0eea06a96cace02f9ac47d930371c9920bcf3015ff41ce0047c28"
+notes = "Upstream eval file."
+upstream_path = "evals/pm/_fixture/.issue-flow.json"
+
+[[file]]
+path = "evals/pm/_fixture/README.md"
+mode = "verbatim"
+upstream_sha256 = "82af2f598c2c0297dff32a9cf864b3abf18e5be5038a39ad8d2967279f738e2a"
+notes = "Upstream eval file."
+upstream_path = "evals/pm/_fixture/README.md"
+
+[[file]]
+path = "evals/pm/_fixture/ratelimit.py"
+mode = "verbatim"
+upstream_sha256 = "e420605b526435c545bcca095f079541803d383f49f0589b8bccc8cceb8a9722"
+notes = "Upstream eval file."
+upstream_path = "evals/pm/_fixture/ratelimit.py"
+
+[[file]]
+path = "evals/pm/_fixture/test_widgets.py"
+mode = "verbatim"
+upstream_sha256 = "13036efcf2a90b4b995693a4813781fc459f23335872660b61057cd54fbfca7c"
+notes = "Upstream eval file."
+upstream_path = "evals/pm/_fixture/test_widgets.py"
+
+[[file]]
+path = "evals/pm/_fixture/widgets.py"
+mode = "verbatim"
+upstream_sha256 = "4e729962cadeee730c0ed755b77bf633f3b57b3ff336803cb629a1932d686b8e"
+notes = "Upstream eval file."
+upstream_path = "evals/pm/_fixture/widgets.py"
+
+[[file]]
+path = "evals/pm/pm-session-batch/case.json"
+mode = "rewritten"
+upstream_sha256 = "f1993eec65fe169b2927dac39ff5508c39af43e1ae54d8334dedc2a87459be6f"
+notes = "Adapt the upstream PM session case to Codex runner actions and graders."
+upstream_path = "evals/pm/pm-session-batch/case.json"
+
+[[file]]
+path = "evals/pm/pm-session-batch/tracker.json"
+mode = "verbatim"
+upstream_sha256 = "62c1dd917f8af86445d92bbe8c71fd404ef18b1f713242b915774eb40173b518"
+notes = "Upstream eval file."
+upstream_path = "evals/pm/pm-session-batch/tracker.json"
+
+[[file]]
+path = "evals/pm/pm-session-batch/verdicts.json"
+mode = "new"
+upstream_sha256 = ""
+notes = "Supplied worker and independent checker verdicts for the offline PM session."

@@ -2,7 +2,7 @@
 id: upstream-022
 feature: Upstream 0.22.2 sync
 epic: "Epic 10: Upstream 0.22.2 sync"
-status: issued
+status: built
 issues: [179, 180, 181, 182, 183, 184]
 mockups: []
 ---

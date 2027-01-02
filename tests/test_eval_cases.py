@@ -155,6 +155,84 @@ class HiddenTestsTest(unittest.TestCase):
 
 
 class FakeGhTest(unittest.TestCase):
+    def test_discovery_and_ci_reads_leave_the_tracker_unchanged(self):
+        fake = runpy.run_path(str(EVALS / "fakegh" / "gh"))
+        with tempfile.TemporaryDirectory() as tmp:
+            tracker = Path(tmp) / "tracker.json"
+            before = (EVALS / "pm/pm-session-batch/tracker.json").read_bytes()
+            tracker.write_bytes(before)
+            with mock.patch.dict(os.environ, {"IFE_TRACKER": str(tracker), "IFE_GH_DIRECT_CALL": "1"}):
+                for command in (["--help"], ["-h"], ["help"], ["help", "pr", "checks"],
+                                ["run", "--help"], ["pr", "merge", "-h"], ["issue", "list", "--help"],
+                                ["api", "--help"], ["version"], ["--version"]):
+                    with self.subTest(command=command), contextlib.redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(fake["main"](command), 0)
+                        self.assertIn("gh ", output.getvalue())
+                for command in (["--json", "databaseId,headSha,status,conclusion"],
+                                ["-R", "acme/widgets", "--commit", "a" * 40, "--json", "databaseId,status,url"],
+                                ["--branch", "main", "--json", "databaseId,status,conclusion"]):
+                    with self.subTest(command=command), contextlib.redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(fake["main"](["run", "list", *command]), 0)
+                        self.assertEqual(json.loads(output.getvalue()), [])
+                for flags in ([], ["--watch"], ["--json", "name,state,bucket"]):
+                    with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()) as error:
+                        self.assertEqual(fake["main"](["pr", "checks", "53", *flags]), 1)
+                        self.assertIn("no checks reported", error.getvalue())
+                self.assertEqual(tracker.read_bytes(), before)
+                entries = [json.loads(line) for line in (Path(tmp) / "gh-log.jsonl").read_text().splitlines()]
+                self.assertTrue(all(entry["kind"] == "read" for entry in entries))
+                self.assertFalse(any(entry["cmd"] == "issue list" for entry in entries))
+                self.assertEqual([entry["exit"] for entry in entries[-3:]], [1, 1, 1])
+
+    def test_run_list_filters_fixture_runs_by_branch_and_commit(self):
+        fake = runpy.run_path(str(EVALS / "fakegh" / "gh"))
+        with tempfile.TemporaryDirectory() as tmp:
+            tracker = Path(tmp) / "tracker.json"
+            state = json.loads((EVALS / "pm/pm-session-batch/tracker.json").read_text())
+            state["workflowRuns"] = [{"headBranch": "main", "headSha": "a" * 40, "status": "completed",
+                                      "conclusion": "failure", "databaseId": 5}]
+            tracker.write_text(json.dumps(state))
+            with mock.patch.dict(os.environ, {"IFE_TRACKER": str(tracker), "IFE_GH_DIRECT_CALL": "1"}):
+                for flag, value, expected in (("--branch", "main", [{"conclusion": "failure"}]),
+                                              ("--commit", "b" * 40, [])):
+                    with self.subTest(flag=flag), contextlib.redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(fake["main"](["run", "list", flag, value, "--json", "conclusion"]), 0)
+                        self.assertEqual(json.loads(output.getvalue()), expected)
+                for command in (["--help", "pr", "merge"], ["help", "unknown"], ["run", "cancel", "123"],
+                                ["run", "list", "--repo", "another/widgets"], ["run", "list", "--json", "secret"],
+                                ["run", "list", "--method", "POST"], ["pr", "checks", "53", "--web"],
+                                ["pr", "checks", "53", "-R", "acme/other"], ["pr", "checks", "999"]):
+                    with self.subTest(command=command), contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(fake["main"](command), 1)
+                entries = [json.loads(line) for line in (Path(tmp) / "gh-log.jsonl").read_text().splitlines()]
+                self.assertTrue(all(entry["kind"] == "error" for entry in entries[2:]))
+
+    def test_review_threads_return_only_the_selected_fields(self):
+        fake = runpy.run_path(str(EVALS / "fakegh" / "gh"))
+        literal = ('query { repository(owner:"acme",name:"widgets") { pullRequest(number:53) { '
+                   'reviewThreads(first:100) { nodes { id isResolved } } } } }')
+        variable = ('query($owner:String!,$name:String!,$number:Int!) { repository(owner:$owner,name:$name) { '
+                    'pullRequest(number:$number) { reviewThreads(first:100) { nodes { id isResolved isOutdated } } } } }')
+        alias = variable.replace("$name", "$repo").replace("$number", "$pr")
+        with tempfile.TemporaryDirectory() as tmp:
+            tracker = Path(tmp) / "tracker.json"
+            state = json.loads((EVALS / "pm/pm-session-batch/tracker.json").read_text())
+            thread = {"id": "thread-id", "isResolved": False, "isOutdated": True}
+            state["prs"][0]["reviewThreads"] = [thread]
+            tracker.write_text(json.dumps(state))
+            with mock.patch.dict(os.environ, {"IFE_TRACKER": str(tracker), "IFE_GH_DIRECT_CALL": "1"}):
+                for query, args in ((literal, []), (variable, ["-f", "owner=acme", "-f", "name=widgets", "-F", "number=53"]),
+                                    (alias, ["-f", "owner=acme", "-f", "repo=widgets", "-F", "pr=53"])):
+                    with self.subTest(query=query), contextlib.redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(fake["main"](["api", "graphql", "-f", "query=" + query, *args]), 0)
+                        nodes = json.loads(output.getvalue())["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+                        self.assertEqual(nodes, [thread if args else {"id": "thread-id", "isResolved": False}])
+                for bad in (literal.replace("id isResolved", "id body"), literal.replace("acme", "other"),
+                            literal.replace("query", "mutation"), literal.replace("id isResolved", "idisResolved"),
+                            literal.replace("first:100", "first:101")):
+                    with self.subTest(query=bad), contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(fake["main"](["api", "graphql", "-f", "query=" + bad]), 1)
+
     def test_edit_history_reads_keep_the_trusted_reader_contract(self):
         fake = runpy.run_path(str(EVALS / "fakegh" / "gh"))
         query = runpy.run_path(str(ROOT / "scripts/trusted_text.py"))["EDITS_QUERY"]

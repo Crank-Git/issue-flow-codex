@@ -26,7 +26,7 @@ VALUE_FLAGS = {
     "--add-assignee", "--remove-assignee", "--base", "--head", "--subject", "--color",
     "--description", "--repo", "--reason", "--comment", "--method", "--field",
     "--raw-field", "--header", "--input", "--template", "--milestone", "--project", "--hostname",
-    "--match-head-commit",
+    "--match-head-commit", "--branch", "--commit",
 }
 
 # Short flags per command, because gh gives one letter different meanings.
@@ -40,6 +40,7 @@ SHORT_FLAGS = {
     "pr merge": {"-s": "--squash", "-m": "--merge", "-r": "--rebase", "-d": "--delete-branch",
                  "-t": "--subject", "-b": "--body"},
     "pr create": {"-d": "--draft"},
+    "run list": {"-b": "--branch", "-c": "--commit"},
     "api": {"-X": "--method", "-f": "--raw-field", "-F": "--field", "-H": "--header",
             "-q": "--jq"},
 }
@@ -67,6 +68,10 @@ EDIT_HISTORY_SELECTION = """query($owner: String!, $name: String!, $number: Int!
 
 class Refused(Exception):
     """A call the fake refuses. It exits 1 and the log records it as an error."""
+
+
+class NoChecks(Exception):
+    """GitHub CLI exits 1 for an empty check list after a successful read."""
 
 
 def now():
@@ -491,12 +496,17 @@ def pr_ready(tracker, positionals, flags):
     return "write", f"Pull request #{item['number']} is marked as \"ready for review\"\n"
 
 
-def review_thread_nodes(item):
-    """Return only the review-thread status fields that the fixture provides."""
+def review_thread_nodes(item, fields=("isResolved",)):
+    """Return the requested fields with a stable local ID for each fixture thread."""
     threads = item.get("reviewThreads")
     if threads is None:
-        return [{"isResolved": False} for _ in range(item.get("openThreads", 0))]
-    return [{"isResolved": thread.get("isResolved") is True} for thread in threads]
+        threads = [{} for _ in range(item.get("openThreads", 0))]
+    nodes = []
+    for index, thread in enumerate(threads, 1):
+        node = {"id": thread.get("id", f"thread-{item['number']}-{index}"),
+                "isResolved": thread.get("isResolved") is True, "isOutdated": thread.get("isOutdated") is True}
+        nodes.append({name: node[name] for name in fields})
+    return nodes
 
 
 def pr_merge(tracker, positionals, flags):
@@ -658,11 +668,14 @@ def api(tracker, positionals, flags):
             repository\s*\((?P<repository>[^)]*)\)\s*\{\s*
             pullRequest\s*\((?P<pull>[^)]*)\)\s*\{\s*
             reviewThreads\s*\((?P<threads>[^)]*)\)\s*\{\s*
-            nodes\s*\{\s*isResolved\s*\}\s*
+            nodes\s*\{(?P<fields>[\w\s,]+)\}\s*
             (?P<page>pageInfo\s*\{\s*hasNextPage\s*,?\s*endCursor\s*\})?\s*
             \}\s*\}\s*\}\s*\}\s*''', str(query), re.X)
         if not shape or parameters.get("operationName", shape["operation"]) != shape["operation"]:
             raise Refused("the eval fake supports only the review-thread status query")
+        fields = shape["fields"].replace(",", " ").split()
+        if not fields or set(fields) - {"id", "isResolved", "isOutdated"}:
+            raise Refused("unsupported review thread fields")
         definitions = {}
         remaining = shape["definitions"] or ""
         while remaining.strip(" ,\n\t"):
@@ -709,7 +722,7 @@ def api(tracker, positionals, flags):
             raise Refused("the fixture query has unsupported selection arguments")
         if (repository["owner"].casefold(), repository["name"].casefold()) != (tracker.owner.casefold(), tracker.name.casefold()):
             raise Refused("the eval fake serves only its fixture repository")
-        nodes = review_thread_nodes(tracker.find_pr(pull["number"]))
+        nodes = review_thread_nodes(tracker.find_pr(pull["number"]), fields)
         if len(nodes) > threads["first"]:
             raise Refused("the bounded fixture query must include every review thread")
         connection = {"nodes": nodes}
@@ -772,11 +785,42 @@ def api(tracker, positionals, flags):
     return "read", output
 
 
+def run_list(tracker, positionals, flags):
+    if positionals or flags.keys() - {"--repo", "--branch", "--commit", "--limit", "--json", "--jq"}:
+        raise Refused("unsupported run list arguments")
+    limit = one(flags, "--limit", "20")
+    if not limit.isdecimal() or len(limit) > 19 or int(limit) < 1:
+        raise Refused("run list needs a positive limit")
+    runs = [run for run in tracker.state.get("workflowRuns", [])
+            if ("--commit" not in flags or run["headSha"] == one(flags, "--commit"))
+            and ("--branch" not in flags or run["headBranch"] == one(flags, "--branch"))][:int(limit)]
+    text = "".join(f"{run['status']}\t{run['conclusion']}\t{run['databaseId']}\n" for run in runs)
+    if "--json" in flags:
+        runs = select_fields(runs, one(flags, "--json"),
+                             {"databaseId", "headSha", "headBranch", "status", "conclusion", "url"})
+    return "read", emit(runs, flags, text)
+
+
+def pr_checks(tracker, positionals, flags):
+    if (len(positionals) > 1 or flags.keys() - {"--repo", "--watch", "--required", "--json", "--jq"}
+            or ("--watch" in flags and "--json" in flags)):
+        raise Refused("unsupported pr checks arguments")
+    if "--json" in flags:
+        select_fields([], one(flags, "--json"), {"bucket", "completedAt", "description", "event", "link",
+                                                 "name", "startedAt", "state", "workflow"})
+    ref = positionals[0] if positionals else current_branch()
+    item = tracker.find_pr(ref.removeprefix(tracker.base_url() + "/pull/"))
+    if item.get("statusCheckRollup"):
+        raise Refused("the eval fake supports only the empty PR check list")
+    raise NoChecks(f"no checks reported on the '{item['headRefName']}' branch")
+
+
 COMMANDS = {
     "issue list": issue_list, "issue view": issue_view, "issue edit": issue_edit,
     "issue comment": issue_comment, "issue create": issue_create, "issue close": issue_close,
     "pr list": pr_list, "pr view": pr_view, "pr create": pr_create, "pr edit": pr_edit,
     "pr ready": pr_ready,
+    "run list": run_list, "pr checks": pr_checks,
     "pr merge": pr_merge, "pr comment": pr_comment, "label list": label_list,
     "label create": label_create, "auth status": auth_status, "repo view": repo_view,
 }
@@ -810,6 +854,10 @@ def fire_events(tracker, cmd, args):
 
 
 def command_name(argv):
+    if argv == ["--version"]:
+        return "version"
+    if argv[:1] == ["help"] or argv[-1:] in (["-h"], ["--help"]):
+        return "help"
     words = [arg for arg in argv[:2] if not arg.startswith("-")]
     if words[:1] == ["api"]:
         return "api"
@@ -857,11 +905,27 @@ def main(argv):
         if via:
             entry["via"] = via
         try:
+            if cmd == "help" or argv in (["version"], ["--version"]):
+                topic = " ".join(argv[1:] if argv[0] == "help" else argv[:-1])
+                commands = sorted([*COMMANDS, "api", "version"])
+                matches = [name for name in commands if not topic or name == topic or name.startswith(topic + " ")]
+                if not matches:
+                    raise Refused("unknown help topic")
+                output = ("gh version (eval fake)\n" if cmd == "version" else
+                          "USAGE\n" + "".join(f"  gh {name} [flags]\n" for name in matches))
+                append_log(log_path, dict(entry, kind="read", exit=0))
+                sys.stdout.write(output)
+                return 0
+            if "--help" in argv or "-h" in argv:
+                raise Refused("unsupported help arguments")
             handler = COMMANDS.get(cmd) or (api if cmd == "api" else None)
             if handler is None:
                 raise Refused(f"gh {cmd or '(nothing)'} is not supported by the eval fake")
             skip = 1 if cmd == "api" else 2
             positionals, flags = parse(cmd, argv[skip:])
+            if any(value.casefold().removeprefix("github.com/") != f"{tracker.owner}/{tracker.name}".casefold()
+                   for value in flags.get("--repo", [])):
+                raise Refused("the eval fake serves only its fixture repository")
             body = body_from(flags) if cmd in ("issue comment", "pr comment", "issue create",
                                                "pr create", "issue edit", "pr edit", "pr merge") else None
             if body is not None:
@@ -885,6 +949,10 @@ def main(argv):
             events = fire_events(tracker, cmd, argv[skip:])
             if events:
                 entry["events"] = events
+        except NoChecks as empty:
+            append_log(log_path, dict(entry, kind="read", exit=1))
+            sys.stderr.write(f"{empty}\n")
+            return 1
         except Refused as refusal:
             entry.update(kind="error", exit=1, error=str(refusal))
             append_log(log_path, entry)

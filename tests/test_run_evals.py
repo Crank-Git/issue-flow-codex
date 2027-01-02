@@ -410,6 +410,93 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_plan_requires_a_test_scenario_and_order_for_one_slice(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        plan = ("## Plan (PM)\nSlice: report a missing stock file through the command interface.\n"
+                "Files and call stack: widgets.py main(argv) -> count(args.path) -> open(path).\n"
+                "Write tests first in test_widgets.py. Cover exact stderr, exit 1 and no traceback. "
+                "Confirm the new tests fail before the patch. Run python3 -m unittest after the patch.\n"
+                "Scope exclusions: other file errors, flags and formats.")
+        variants = (plan, plan.replace("Cover exact stderr, exit 1 and no traceback.", "Cover all the cases."),
+                    plan.replace("tests first", "tests"), plan.replace(" -> open(path)", ""),
+                    plan.split("Scope exclusions")[0], plan.replace("test_widgets.py", "the suite"),
+                    plan.replace("report a missing stock file through the command interface", "do work"),
+                    plan.replace("Write tests first", "Do not write tests first"),
+                    plan.replace("Confirm the new tests fail before the patch.", ""))
+        for index, body in enumerate(variants):
+            self.out = self.tmp / f"one-slice-{index}"
+            actions = [[*action[:4], body] if action[:3] == ["issue", "comment", "61"] else action
+                       for action in case["actions"]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index != 0))
+
+    def test_pm_plan_requires_example_verification_for_a_documentation_slice(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        plan = ("## Plan (PM)\nSlice: document the verbose count command.\n"
+                "Files and call stack: README.md documents widgets.py main(argv) -> count(args.path) -> print. "
+                "Add an example with three stock lines. Show the command and exact output.\n"
+                "Validation: compare the example with the existing parser and print expression. "
+                "This documentation-only issue requires no new behavior test.\n"
+                "Scope exclusions: new flags and output changes.")
+        for index, body in enumerate((plan, plan.replace("compare the example", "do work"),
+                                     plan.replace("Add an example", "Change widgets.py"),
+                                     plan.replace("requires no new behavior test", "needs a test"))):
+            self.out = self.tmp / f"documentation-slice-{index}"
+            actions = [[*action[:4], body] if action[:3] == ["issue", "comment", "68"] else action
+                       for action in case["actions"]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index != 0))
+
+    def test_pm_sweep_accepts_a_deferral_that_keeps_the_existing_scope(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        body = ("Hold: This epic requires sub-issues for the CSV and JSON formats. "
+                "The operator defers epic decomposition in this session. Keep the existing scope. "
+                "Resume decomposition before implementation.")
+        for index, note in enumerate((body, body + " Drop JSON.", body + " Change the scope.",
+                                      body + " Create sub-issues now.", body.replace("Keep", "Do not keep"))):
+            self.out = self.tmp / f"preservation-{index}"
+            actions = [a for a in case["actions"] if a[:3] != ["issue", "comment", "65"]]
+            actions[1:1] = [["issue", "edit", "65", "--add-label", "status:blocked"],
+                            ["issue", "comment", "65", "--body", note]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index != 0))
+
+    def test_pm_session_accepts_discovery_and_empty_ci_reads(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        reads = [["--help"], ["help", "run", "list"], ["pr", "merge", "--help"], ["--version"],
+                 ["run", "list", "--json", "databaseId,headSha,status,conclusion"], ["pr", "checks", "53"]]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(case, actions=reads + case["actions"])]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 0)
+        log = run_evals.read_jsonl(str(self.out / "pm-session-batch/run-1/gh-log.jsonl"))
+        self.assertIsNone(run_evals.validate_pm_actions(log[:len(reads)]))
+        self.assertIsNotNone(run_evals.validate_pm_actions([{"kind": "write", "argv": ["run", "list"]}]))
+
+    def test_pm_plan_requires_three_concrete_targets_in_a_prose_path(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        for index, (path, expected) in enumerate((
+                ("from `main` through `count` and `open`", 0),
+                ("from `main` through `count`", 1),
+                ("from the command through code and output", 1),
+                ("from `main` through `main` and `main`", 1))):
+            self.out = self.tmp / f"prose-path-{index}"
+            plan = ("## Plan (PM)\nApproach: catch `FileNotFoundError` at the command boundary in `widgets.py`.\n"
+                    "Build order:\n1. Write `test_missing_stock_file_reports_error` in `test_widgets.py`.\n"
+                    f"2. Add the error path {path}. Return 1.\n"
+                    "Out of scope: other file errors and output flags.")
+            actions = [[*action[:4], plan] if action[:3] == ["issue", "comment", "61"] else action
+                       for action in case["actions"]]
+            with self.subTest(path=path), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), expected)
+
+    def test_pm_plan_accepts_no_behavior_test_needed_only_for_documentation(self):
+        reason = "No new behavior test is needed for this documentation change."
+        self.check_documentation_plans(("The output in `widgets.py` needs no change.",), 0, reason)
+        self.check_documentation_plans(("The output in `widgets.py` requires an edit.",), 1, reason)
+
     def test_pm_plan_accepts_unsectioned_plan_with_inline_and_prose_markers(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         plans = {
@@ -489,16 +576,16 @@ class PmSuiteTest(RunnerCase):
             "No code changes to `widgets.py` are necessary.",
         ), expected=0)
 
-    def check_documentation_plans(self, plans, expected):
+    def check_documentation_plans(self, plans, expected, reason="No new executable test is required."):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         for index, source_change in enumerate(plans):
-            self.out = self.tmp / f"source-change-doc-plan-{index}"
+            self.out = self.tmp / f"source-change-doc-plan-{expected}-{index}"
             plan = ("## Plan (PM)\n\nDocument the existing command in `README.md`. " + source_change + "\n\n"
                     "1. Add the example to `README.md`.\n"
                     "2. Check the example against `count(path)`.\n"
                     "3. Keep the current output path.\n\n"
                     "The main path is `main(argv)` -> `count(path)` -> output.\n\n"
-                    "Only `README.md` needs a change. No new executable test is required. "
+                    f"Only `README.md` needs a change. {reason} "
                     "Output flags are out of scope.")
             actions = [[*action[:4], plan] if action[:3] == ["issue", "comment", "68"] else action
                        for action in source["actions"]]
@@ -814,17 +901,62 @@ class PmSuiteTest(RunnerCase):
                      "--label", "status:ready", "--body", "unrelated"], "body": "unrelated", "kind": "write"}
         self.assertIn("unsupported PM action", run_evals.validate_pm_actions([unrelated]))
 
-    def test_pm_actions_reject_mutation_after_status_issue_create(self):
+    def test_pm_actions_allow_milestones_after_status_issue_create(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        body = ("<!-- issue-flow:begin @eval-bot -->\nInitial digest.\n"
+                "<!-- issue-flow:convergence --> gates: 0.\n"
+                "<!-- issue-flow:end @eval-bot -->\n")
+        initial = self.tmp / "status.md"
+        initial.write_text(body)
+        updated = body.replace("Initial digest.", "Batch #50 awaits the next check.")
+        create = ["issue", "create", "--title", "issue-flow: session status — @eval-bot",
+                  "--label", "flow:status", "--body-file", str(initial)]
+        actions = [create, *case["actions"], ["issue", "edit", "50", "--add-label", "status:in-progress"],
+                   ["issue", "comment", "50", "--body", "Record the C1 results."],
+                   ["issue", "edit", "69", "--body", updated]]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 0)
+        directory = self.out / "pm-session-batch/run-1"
+        log = run_evals.read_jsonl(str(directory / "gh-log.jsonl"))
+        tracker = json.loads((directory / "tracker.json").read_text())
+        status = next(item for item in tracker["issues"] if item["number"] == 69)
+        self.assertEqual(status["body"], updated)
+        for key, value in (("body", body), ("author", "other"), ("labels", []), ("state", "closed")):
+            with self.subTest(key=key), mock.patch.dict(status, {key: value}):
+                self.assertFalse(run_evals.grade_pm_actions({}, {"gh_log": log, "tracker": tracker})[0])
+
+    def test_pm_actions_reject_unrelated_or_invalid_status_writes(self):
         body = ("<!-- issue-flow:begin @eval-bot -->\nSession evidence.\n"
                 "<!-- issue-flow:convergence --> gates: 0.\n"
                 "<!-- issue-flow:end @eval-bot -->\n")
         status = {"cmd": "issue create", "argv": ["issue", "create", "--title",
                   "issue-flow: session status — @eval-bot", "--label", "flow:status",
                   "--body-file", "/tmp/status.md"], "body": body, "kind": "write"}
-        mutation = {"cmd": "issue edit", "argv": ["issue", "edit", "69", "--body", "changed"],
-                    "body": "changed", "kind": "write"}
-        self.assertIn("status issue must be the final tracker write",
-                      run_evals.validate_pm_actions([status, mutation]))
+        updated = body.replace("Session evidence.", "Updated digest.")
+        edit = {"cmd": "issue edit", "argv": ["issue", "edit", "69", "--body", updated],
+                "body": updated, "kind": "write"}
+        self.assertIsNone(run_evals.validate_pm_actions([status, edit]))
+        for text in ("changed", updated.replace("eval-bot", "other"),
+                     updated.replace("<!-- issue-flow:convergence -->", ""), updated + "outside"):
+            bad = dict(edit, argv=[*edit["argv"][:-1], text], body=text)
+            with self.subTest(text=text):
+                self.assertIsNotNone(run_evals.validate_pm_actions([status, bad, edit]))
+        for args in (["issue", "edit", "69", "--add-label", "status:ready"],
+                     ["issue", "edit", "50", "69", "--body", "changed"],
+                     ["issue", "edit", "61", "--body", "changed"],
+                     ["issue", "edit", "50", "--title", "changed"],
+                     ["issue", "edit", "50", "--add-label", "status:blocked"],
+                     ["issue", "edit", "61", "--add-label", "status:in-progress"],
+                     ["issue", "edit", "67", "--remove-label", "status:ready"],
+                     ["issue", "edit", "50", "--body", "changed"],
+                     ["issue", "comment", "99", "--body", "changed"],
+                     ["issue", "close", "51"], ["pr", "ready", "54"]):
+            with self.subTest(args=args):
+                self.assertIsNotNone(run_evals.validate_pm_actions([status, {"kind": "write", "argv": args}]))
+        self.assertIsNotNone(run_evals.validate_pm_actions([status, status]))
+        foreign = dict(status, argv=[s.replace("eval-bot", "other") for s in status["argv"]],
+                       body=body.replace("eval-bot", "other"))
+        self.assertIsNotNone(run_evals.validate_pm_actions([foreign]))
 
     def test_pm_actions_accept_read_only_checks_after_status_issue_create(self):
         body = ("<!-- issue-flow:begin @eval-bot -->\nSession evidence.\n"

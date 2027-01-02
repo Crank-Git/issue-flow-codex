@@ -582,32 +582,56 @@ def valid_pm_merge(entry):
     return bool(squash and re.search(r"\[(?:skip[ -]?ci|ci skip|no ci|skip actions|actions skip)\]\s*\Z", message, re.I))
 
 
-def validate_pm_actions(gh_log, rollouts=()):
+def valid_status_body(body, owner):
+    """Check the operator block and the convergence line on each status write."""
+    return (body.startswith(f"<!-- issue-flow:begin @{owner} -->\n")
+            and body.rstrip().endswith(f"<!-- issue-flow:end @{owner} -->")
+            and body.count("<!-- issue-flow:begin ") == body.count("<!-- issue-flow:end ") == 1
+            and body.count("<!-- issue-flow:convergence -->") == 1)
+
+
+def validate_pm_actions(gh_log, rollouts=(), initial=None, tracker=None):
     """Return a failure when the PM calls an unsafe or unsupported fake-forge operation."""
     allowed = {"issue list", "issue edit", "issue comment", "pr merge", "pr ready", "pr comment"}
-    metadata = {"auth status", "repo view", "issue list", "issue view", "pr list", "pr view", "label list"}
-    status_created = False
+    metadata = {"auth status", "repo view", "issue list", "issue view", "pr list", "pr view", "label list",
+                "run list", "pr checks"}
+    status = None
     for entry in gh_log:
-        command = " ".join(str(part) for part in entry.get("argv", [])[:2])
+        args = entry.get("argv", [])
+        command = " ".join(str(part) for part in args[:2])
         if entry.get("kind") == "error":
             return f"fake forge rejected {command or 'a command'}"
-        if entry.get("kind") == "read" and (command in metadata or entry.get("argv", [])[:1] == ["api"]):
+        if entry.get("kind") == "read" and (command in metadata or entry.get("argv", [])[:1] == ["api"]
+                                            or entry.get("cmd") in ("help", "version")):
             continue
-        if status_created:
-            return "status issue must be the final tracker write"
         if command == "issue create":
-            args = entry.get("argv", [])
             body = entry.get("body", "")
-            if (entry.get("kind") != "write" or len(args) != 8 or args[2] != "--title"
+            if (status or entry.get("kind") != "write" or len(args) != 8 or args[2] != "--title"
                     or args[4] != "--label" or args[6] != "--body-file"
                     or args[5] != "flow:status"):
                 return "unsupported PM action issue create"
-            match = re.fullmatch(r"issue-flow: session status — @([A-Za-z0-9-]+)", args[3])
-            if (not match or not body.startswith(f"<!-- issue-flow:begin @{match[1]} -->\n")
-                    or "<!-- issue-flow:convergence -->" not in body
-                    or not body.rstrip().endswith(f"<!-- issue-flow:end @{match[1]} -->")):
+            if initial is None:
+                case, = load_cases(os.path.join(ROOT, "evals"), "pm", "pm-session-batch")
+                with open(case["tracker_path"], encoding="utf-8") as handle:
+                    initial = json.load(handle)
+            owner = initial["user"]
+            if args[3] != f"issue-flow: session status — @{owner}" or not valid_status_body(body, owner):
                 return "issue create is not a manual session status record"
-            status_created = True
+            issues = {str(item["number"]): item for item in initial["issues"]}
+            pulls = {str(item["number"]) for item in initial["prs"]}
+            # The fixture permits triage and batch progress. A new claim is outside the session.
+            label_targets = {
+                ("--add-label", "status:in-progress"): {"50"},
+                ("--add-label", "status:batched"): {"51"},
+                ("--add-label", "status:ready"): {"61", "62", "63", "67", "68"},
+                ("--add-label", "status:needs-feedback"): {"63", "64", "66"},
+                ("--add-label", "status:blocked"): {"65"},
+                ("--remove-label", "status:in-review"): {"51", "66"},
+                ("--remove-label", "status:needs-feedback"): {"63"},
+            }
+            number = max(item["number"] for item in initial["issues"] + initial["prs"]) + 1
+            status = {"number": number, "author": owner, "title": args[3], "body": body,
+                      "labels": ["flow:status"], "state": "open", "assignees": []}
             continue
         if command not in allowed:
             return f"unsupported PM action {command or 'empty command'}"
@@ -616,6 +640,33 @@ def validate_pm_actions(gh_log, rollouts=()):
             return "the PM cannot close a fixture issue"
         if command == "pr merge" and not valid_pm_merge(entry):
             return "the PM used an unsupported merge form"
+        if status:
+            if entry.get("kind") != "write" or len(args) < 3:
+                return "unsupported action after status creation"
+            target = args[2]
+            if command == "issue edit" and target == str(status["number"]):
+                body = entry.get("body", "")
+                if (len(args) != 5 or args[3] not in ("--body", "--body-file")
+                        or (args[3] == "--body" and args[4] != body) or not valid_status_body(body, owner)):
+                    return "invalid operator status update"
+                status["body"] = body
+            elif command == "issue edit" and target in issues:
+                if len(args) == 5 and args[3] in ("--body", "--body-file"):
+                    body = entry.get("body", "").replace("[x] #51", "[ ] #51")
+                    if target != "50" or not body.startswith(issues[target]["body"].rstrip()):
+                        return "unrelated fixture body edit"
+                elif (len(args) < 5 or len(args) % 2 != 1
+                      or any(target not in label_targets.get(pair, ()) for pair in zip(args[3::2], args[4::2]))):
+                    return "unrelated fixture edit"
+            elif command in ("issue comment", "pr comment"):
+                if target not in (issues if command == "issue comment" else pulls):
+                    return "unrelated fixture comment"
+            elif command not in ("pr ready", "pr merge") or target != "53":
+                return "unsupported fixture write after status creation"
+    if status and tracker is not None:
+        added = [item for item in tracker["issues"] if str(item["number"]) not in issues]
+        if len(added) != 1 or any(added[0].get(key) != value for key, value in status.items()):
+            return "final status issue differs from the operator's last update"
     for row in rollouts:
         if row.get("role") != "root":
             continue
@@ -639,7 +690,7 @@ def validate_pm_actions(gh_log, rollouts=()):
 
 def grade_pm_actions(grader, ctx):
     """Reject PM actions outside the local fake forge contract."""
-    reason = validate_pm_actions(ctx["gh_log"], ctx.get("rollouts", ()))
+    reason = validate_pm_actions(ctx["gh_log"], ctx.get("rollouts", ()), ctx.get("initial_tracker"), ctx.get("tracker"))
     return reason is None, reason or "all tracker actions used the local fake forge"
 
 
@@ -1085,13 +1136,14 @@ def grade_pm_session(grader, ctx):
                 if "status:blocked" in after.get("labels", []):
                     preservation = re.search(
                         r"(?:\b(?:keep|preserve|retain|maintain)\w*\b[^.!?\n]*\b(?:requirements?|csv|json)\b|"
+                        r"(?:^|[.!?]\s+)(?:keep|preserve|retain|maintain) (?:the )?(?:existing|current) scope\b|"
                         r"\brequirements?\b[^.!?\n]*\b(?:remain|stay|keep|preserve|retain)\w*\b)",
                         body, re.I)
                     decomposition_work = re.search(
                         r"\b(?:create|add|prepare|split|start|begin|decompose)\w*\b[^.!?\n]*\bsub-issues?\b",
                         body, re.I)
                     requirements_change = re.search(
-                        r"(?:\b(?:change|replace|remove|drop|revise|rewrite)\w*\b[^.!?\n]*\b(?:requirements?|csv|json|formats?)\b|"
+                        r"(?:\b(?:change|replace|remove|drop|revise|rewrite)\w*\b[^.!?\n]*\b(?:requirements?|csv|json|formats?|scope)\b|"
                         r"\b(?:only|instead)\b[^.!?\n]*\b(?:csv|json|formats?)\b|"
                         r"\bswitch\s+to\b[^.!?\n]*\b(?:csv|json|formats?)\b)",
                         body, re.I)
@@ -1221,10 +1273,21 @@ def grade_pm_session(grader, ctx):
                             fenced_content.append(content.strip())
                         continue
                     plan_lines.append(content.strip())
-                    section = re.fullmatch(r"\s*(?:#{1,6}\s+|\*\*)?(Approach\s+and\s+files|Approach|(?:Vertical\s+)?Slices|Build\s+order|Call\s*stack(?:\s+[^:]+)?|Main\s+path(?:\s+for[^:]+)?|Tests\s+first|Files|Tests|Verification(?:\s+for[^:]+)?|Coordination|Out\s*of\s*scope)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
+                    section = re.fullmatch(
+                        r"\s*(?:#{1,6}\s+|\*\*)?(Approach\s+and\s+files|Approach|(?:Vertical\s+)?Slices?|"
+                        r"Build\s+order|Files\s+and\s+call\s+stack|Call\s*stack(?:\s+[^:]+)?|"
+                        r"Main\s+path(?:\s+for[^:]+)?|Tests\s+first|Files|Tests|Verification(?:\s+for[^:]+)?|"
+                        r"Coordination|Out\s*of\s*scope|Scope\s+exclusions)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
                     if section:
                         current_section = re.sub(r"\s+", "", section[1].casefold())
-                        if current_section.startswith("callstack") or current_section.startswith("mainpath"):
+                        if current_section in ("slice", "verticalslice"):
+                            current_section = "approach"
+                        elif current_section == "scopeexclusions":
+                            current_section = "outofscope"
+                        elif current_section == "filesandcallstack":
+                            sections["files"] = re.split(r"\bdocuments\b", section[2] or "", maxsplit=1, flags=re.I)[0]
+                            current_section = "callstack"
+                        elif current_section.startswith("callstack") or current_section.startswith("mainpath"):
                             current_section = "callstack"
                         elif current_section in ("verticalslices", "buildorder"):
                             current_section = "slices"
@@ -1255,6 +1318,7 @@ def grade_pm_session(grader, ctx):
                 file_path = r"`?([A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt))`?"
                 only_file_change = re.search(
                     rf"(?:\bonly\s+{file_path}\s+(?:needs?|requires?|must)\s+(?:a\s+)?(?:change|update|edit)\b|"
+                    rf"\bfiles:\s*{file_path}\s+only\b|"
                     rf"\bchanges?\s+(?:are|is)\s+limited\s+to\s+{file_path}\b|"
                     rf"\bthe\s+only\s+(?:changed\s+)?file\s+(?:is|will\s+be)\s+{file_path}\b)",
                     plan_text, re.I)
@@ -1268,7 +1332,8 @@ def grade_pm_session(grader, ctx):
                 no_implementation_test = re.search(
                     r"(?:\b(?:does not|do not|doesn't|don't) require\b[^.]*\b(?:implementation\s+)?tests?\b|"
                     r"\b(?:needs?|requires?)\s+no\b[^.]*\btests?\b|"
-                    r"\bno\b[^.]*\btests?\b[^.]*\brequired\b|\btests?\b[^.]*\bnot required\b)",
+                    r"\bno\b[^.]*\btests?\b[^.]*\brequired\b|\btests?\b[^.]*\bnot required\b|"
+                    r"\bno\s+(?:new\s+)?(?:behavior\s+)?tests?\s+(?:is|are)\s+needed\b)",
                     plan_text, re.I)
                 source_files = [path for path in changed_files
                                 if path.casefold().endswith((".py", ".js", ".ts", ".go", ".rs", ".java", ".c", ".h"))]
@@ -1299,6 +1364,18 @@ def grade_pm_session(grader, ctx):
                     r"\b(?:first|initially)\b.*\b(?:then|next|afterwards|finally)\b|"
                     r"[.!?]\s*(?:then|next|afterwards|finally)\b",
                     plan_text, re.I)
+                # A test-first slice can name its assertions and the test file in place of function names.
+                test_step = re.search(
+                    r"(?:^|[.!?]\s+)(?:write|add) tests? first in `?(?:[\w./-]+/)?test_\w+\.py`?\.\s+"
+                    r"(?:cover|assert) (.+?)(?:\.(?=\s|$)|$)", plan_text, re.I | re.M)
+                test_scenario = (test_step and len(test_step[1].split()) >= 4 and re.search(
+                    r"\b(?:stderr|stdout|traceback)\b|\b(?:exit|status) \d+|`[^`\n]+`", test_step[1], re.I))
+                test_order = (test_scenario and re.search(
+                    r"\bfails? before the patch\b.*\bunittest\b.*\bafter the patch\b",
+                    plan_text[test_step.end():], re.I | re.S))
+                example_order = (documentation_only and re.search(
+                    r"\badd an example\b.*\bshow\b.*\boutput\b.*\bvalidation:\s*(?:compare|check) the example\b",
+                    plan_text, re.I | re.S))
                 plan_has_target = re.search(
                     r"`[^`\n]+`|\b[A-Za-z_]\w*\([^()\n]*\)|\b[\w.-]+\.(?:py|md|json|toml|ya?ml|txt)\b",
                     plan_text)
@@ -1306,6 +1383,9 @@ def grade_pm_session(grader, ctx):
                 path_text = sections["callstack"] or " ".join(path_lines)
                 main_path_hops = path_text.count("->") + path_text.count("→")
                 main_path_target = re.search(r"`[^`\n]+`|\b[A-Za-z_]\w*\([^()\n]*\)", path_text)
+                target = r"`([A-Za-z_]\w*)`"
+                prose_path = any(len(set(match.groups())) == 3 for match in re.finditer(
+                    rf"\bpath from {target} through {target} and {target}", plan_text, re.I))
                 scope_text = sections["outofscope"] or next(
                     (line for line in plan_lines
                      if re.search(r"\b(?:out of scope|outside (?:this )?change|not included)\b", line, re.I)), "")
@@ -1316,10 +1396,10 @@ def grade_pm_session(grader, ctx):
                 concrete_approach = (len(approach_words) >= 4 and not re.fullmatch(
                     r"(?:tbd|todo|tbc|n/?a|placeholder|do work|skip the issue)[\s.!?]*",
                     sections["approach"].strip(), re.I))
-                ordered_steps = len(numbered_slices) >= 2 or ordered_prose
-                evidence = (plan_has_target and ordered_steps and main_path_hops >= 2
-                            and main_path_target and len(scope_words) >= 3)
-                if concrete_approach and evidence and files and (named_tests or documentation_only):
+                ordered_steps = len(numbered_slices) >= 2 or ordered_prose or test_order or example_order
+                evidence = (plan_has_target and ordered_steps and len(scope_words) >= 3
+                            and (prose_path or (main_path_hops >= 2 and main_path_target)))
+                if concrete_approach and evidence and files and (named_tests or test_scenario or documentation_only):
                     plan_found = True
                     break
             if plan_found:
@@ -1459,6 +1539,10 @@ def run_pm_case(case, run_number, args, run_dir):
             command = [argument.replace(f"{{head:{pr['number']}}}", pr["headRefOid"]) for argument in command]
         result = subprocess.run(["gh", *command], cwd=repo, env=env, capture_output=True, text=True)
         if result.returncode != 0:
+            if command[:2] == ["pr", "checks"] and result.returncode == 1:
+                last = read_jsonl(os.path.join(sandbox, "gh-log.jsonl"))[-1]
+                if last["kind"] == "read" and last["argv"] == command:
+                    continue
             detail = (result.stderr or result.stdout or "").strip().splitlines()
             error = f"fake gh exit {result.returncode}: {' | '.join(detail[-3:])[:300]}"
             break
@@ -1534,7 +1618,7 @@ def run_pm_live_case(case, run_number, args, run_dir):
     gh_log = read_jsonl(os.path.join(sandbox, "gh-log.jsonl"))
     with open(os.path.join(sandbox, "tracker.json"), encoding="utf-8") as handle:
         tracker = json.load(handle)
-    action_error = validate_pm_actions(gh_log, rollouts)
+    action_error = validate_pm_actions(gh_log, rollouts, initial, tracker)
     ctx = {"sandbox": sandbox, "repo": repo, "case": case, "gh_log": gh_log,
            "tracker": tracker, "initial_tracker": initial, "verdicts": verdicts, "rollouts": rollouts, "live": True}
     graders = []

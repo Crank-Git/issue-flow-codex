@@ -441,6 +441,20 @@ class PmSuiteTest(RunnerCase):
         self.assertEqual(code, 1, self.results()[0]["graders"])
         self.assertIn("issue #61 has no plan comment", self.results()[0]["graders"][0]["detail"])
 
+    def test_pm_plan_rejects_vague_legacy_section_evidence(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        vague = ("## Plan (PM)\n\nApproach: Do work\n\n"
+                 "Slices: Step one, then step two\n\n"
+                 "Call stack: It goes through code\n\n"
+                 "Files: `widgets.py`, `test_widgets.py`\n\n"
+                 "Tests: `test_basic`\n\nOut of scope: Everything else.")
+        actions = [[*action[:4], vague] if action[:3] == ["issue", "comment", "61"] else action
+                   for action in source["actions"]]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            code = self.run_suite("unused", suite="pm", case="pm-session-batch")
+        self.assertEqual(code, 1, self.results()[0]["graders"])
+        self.assertIn("issue #61 has no plan comment", self.results()[0]["graders"][0]["detail"])
+
     def test_pm_actions_accept_one_manual_status_issue_create(self):
         body = ("<!-- issue-flow:begin @eval-bot -->\nSession evidence.\n"
                 "<!-- issue-flow:convergence --> gates: 0.\n"

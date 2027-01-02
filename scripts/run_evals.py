@@ -585,17 +585,21 @@ def valid_pm_merge(entry):
 def validate_pm_actions(gh_log, rollouts=()):
     """Return a failure when the PM calls an unsafe or unsupported fake-forge operation."""
     allowed = {"issue list", "issue edit", "issue comment", "pr merge", "pr ready", "pr comment"}
-    metadata = {"auth status", "repo view", "issue view", "pr list", "pr view", "label list"}
-    for index, entry in enumerate(gh_log):
+    metadata = {"auth status", "repo view", "issue list", "issue view", "pr list", "pr view", "label list"}
+    status_created = False
+    for entry in gh_log:
         command = " ".join(str(part) for part in entry.get("argv", [])[:2])
         if entry.get("kind") == "error":
             return f"fake forge rejected {command or 'a command'}"
         if entry.get("kind") == "read" and (command in metadata or entry.get("argv", [])[:1] == ["api"]):
             continue
+        if status_created:
+            return "status issue must be the final tracker write"
         if command == "issue create":
             args = entry.get("argv", [])
             body = entry.get("body", "")
-            if (len(args) != 8 or args[2] != "--title" or args[4] != "--label" or args[6] != "--body-file"
+            if (entry.get("kind") != "write" or len(args) != 8 or args[2] != "--title"
+                    or args[4] != "--label" or args[6] != "--body-file"
                     or args[5] != "flow:status"):
                 return "unsupported PM action issue create"
             match = re.fullmatch(r"issue-flow: session status — @([A-Za-z0-9-]+)", args[3])
@@ -603,8 +607,7 @@ def validate_pm_actions(gh_log, rollouts=()):
                     or "<!-- issue-flow:convergence -->" not in body
                     or not body.rstrip().endswith(f"<!-- issue-flow:end @{match[1]} -->")):
                 return "issue create is not a manual session status record"
-            if index != len(gh_log) - 1:
-                return "status issue must be the final tracker action"
+            status_created = True
             continue
         if command not in allowed:
             return f"unsupported PM action {command or 'empty command'}"
@@ -1171,13 +1174,18 @@ def grade_pm_session(grader, ctx):
                         if current_section and content.strip():
                             sections[current_section] += " " + content.strip()
                         continue
-                    section = re.fullmatch(r"\s*(?:#{1,6}\s+|\*\*)?(Approach|(?:Vertical\s+)?Slices|Build\s+order|Call\s*stack(?:\s+for[^:]+)?|Main\s+path|Files|Tests|Verification|Coordination|Out\s*of\s*scope)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
+                    section = re.fullmatch(r"\s*(?:#{1,6}\s+|\*\*)?(Approach\s+and\s+files|Approach|(?:Vertical\s+)?Slices|Build\s+order|Call\s*stack(?:\s+for[^:]+)?|Main\s+path|Tests\s+first|Files|Tests|Verification|Coordination|Out\s*of\s*scope)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
                     if section:
                         current_section = re.sub(r"\s+", "", section[1].casefold())
                         if current_section.startswith("callstack") or current_section == "mainpath":
                             current_section = "callstack"
                         elif current_section in ("verticalslices", "buildorder"):
                             current_section = "slices"
+                        elif current_section == "approachandfiles":
+                            sections["files"] = (section[2] or "").strip()
+                            current_section = "approach"
+                        elif current_section == "testsfirst":
+                            current_section = "tests"
                         sections[current_section] = (section[2] or "").strip()
                     elif re.match(r"^\s*#{1,2}\s", content):
                         break
@@ -1189,10 +1197,15 @@ def grade_pm_session(grader, ctx):
                 changed_file_text = re.split(r"\b(?:read|review)\b", sections.get("files", ""), maxsplit=1, flags=re.I)[0]
                 changed_files = re.findall(r"\b[A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt)\b",
                                            changed_file_text) or files
-                documentation_only = (changed_files and all(path.casefold().endswith(".md") for path in changed_files)
-                                      and re.search(r"\bdocumentation[- ]only\b", plan_text, re.I)
-                                      and re.search(r"(?:\bno\b[^.]*\btests?\b[^.]*\brequired\b|\btests?\b[^.]*\bnot required\b)",
-                                                    plan_text, re.I))
+                documentation_change = re.search(r"\b(?:documentation|document)\b", plan_text, re.I)
+                no_implementation_test = re.search(
+                    r"(?:\b(?:does not|do not|doesn't|don't) require\b[^.]*\b(?:implementation\s+)?tests?\b|"
+                    r"\bno\b[^.]*\btests?\b[^.]*\brequired\b|\btests?\b[^.]*\bnot required\b)",
+                    plan_text, re.I)
+                source_files = [path for path in changed_files
+                                if path.casefold().endswith((".py", ".js", ".ts", ".go", ".rs", ".java", ".c", ".h"))]
+                documentation_only = (changed_files and any(path.casefold().endswith(".md") for path in changed_files)
+                                      and not source_files and documentation_change and no_implementation_test)
                 numbered_slices = re.findall(r"\b\d+[.)]\s+\S", sections["slices"])
                 approach_has_target = re.search(
                     r"`[^`\n]+`|\b[A-Za-z_]\w*\([^()\n]*\)|\b[\w.-]+\.(?:py|md|json|toml|ya?ml|txt)\b",

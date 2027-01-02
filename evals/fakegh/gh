@@ -18,7 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
-from urllib.parse import unquote
+from urllib.parse import parse_qsl, unquote
 
 # Flags that take a value. Every other flag is a switch.
 VALUE_FLAGS = {
@@ -635,7 +635,35 @@ def repo_view(tracker, positionals, flags):
     return "read", emit(record, flags, f"name:\t{record['nameWithOwner']}\n")
 
 
+def check_list_parameters(query, flags, filters):
+    """Check the filters on a list that has no records in the PM fixture."""
+    if set(flags) - {"--method", "--hostname", "--field", "--raw-field", "--header", "--jq",
+                     "--paginate", "--silent"}:
+        raise Refused("unsupported fixture list flag")
+    try:
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True, max_num_fields=8)
+    except ValueError:
+        raise Refused("invalid fixture list query") from None
+    for flag in ("--field", "--raw-field"):
+        for field in flags.get(flag, []):
+            key, _, value = field.partition("=")
+            if flag == "--field" and value.startswith("@"):
+                raise Refused("the fixture does not read field values from files")
+            pairs.append((key, value))
+    seen = set()
+    for key, value in pairs:
+        if key in seen or key not in filters | {"page", "per_page"} or not value or len(value) > 256:
+            raise Refused("unsupported fixture list parameter")
+        if key in ("page", "per_page", "app_id") and not re.fullmatch(r"[1-9][0-9]*", value):
+            raise Refused("expected a positive integer")
+        if key == "per_page" and int(value) > 100:
+            raise Refused("the maximum page size is 100")
+        seen.add(key)
+
+
 def api(tracker, positionals, flags):
+    if any(len(flags.get(key, [])) > 1 for key in ("--hostname", "--method")):
+        raise Refused("ambiguous API destination or method")
     if one(flags, "--hostname", "github.com").casefold() != "github.com":
         raise Refused("the eval fake serves only its fixture forge")
     if positionals == ["graphql"] and (one(flags, "--method", "POST").upper() not in ("GET", "POST")
@@ -757,8 +785,23 @@ def api(tracker, positionals, flags):
         if not rest:
             data = {"full_name": f"{tracker.owner}/{tracker.name}", "name": tracker.name,
                     "default_branch": tracker.state["repo"].get("defaultBranch", "main")}
+        elif rest == ["deployments"]:
+            check_list_parameters(query, flags, {"sha", "ref", "task", "environment"})
+            data = []
+        elif rest == ["environments"]:
+            check_list_parameters(query, flags, set())
+            data = {"total_count": 0, "environments": []}
+        elif (len(rest) in (2, 3) and rest[0] == "deployments" and rest[1].isdigit()
+              and (len(rest) == 2 or rest[2] == "statuses")):
+            check_list_parameters(query, flags, set())
+            raise EmptyRead("HTTP 404: Not Found")
         elif rest[0] in ("branches", "commits") or rest[:2] in (["git", "ref"], ["git", "commits"]):
-            if query or has_fields:
+            status = None
+            if rest[0] == "commits" and len(rest) >= 3 and rest[-1] in ("status", "statuses", "check-runs"):
+                status = rest.pop()
+                filters = {"check_name", "status", "filter", "app_id"} if status == "check-runs" else set()
+                check_list_parameters(query, flags, filters)
+            elif query or has_fields:
                 raise Refused("unsupported parameters for the fixture Git read")
             resource = rest[0] if rest[0] != "git" else "git/" + rest[1]
             name = unquote("/".join(rest[2 if rest[0] == "git" else 1:]))
@@ -789,7 +832,13 @@ def api(tracker, positionals, flags):
             tree, parents, message = commits[sha]
             metadata = {"message": message, "tree": {"sha": tree}}
             commit = {"sha": sha, "parents": [{"sha": parent} for parent in parents.split()]}
-            if resource == "git/ref":
+            if status == "status":
+                data = {"state": "pending", "sha": sha, "statuses": [], "total_count": 0}
+            elif status == "statuses":
+                data = []
+            elif status == "check-runs":
+                data = {"total_count": 0, "check_runs": []}
+            elif resource == "git/ref":
                 data = {"ref": ref, "object": {"type": "commit", "sha": sha}}
             elif resource == "git/commits":
                 data = {**commit, **metadata}
@@ -830,8 +879,7 @@ def api(tracker, positionals, flags):
                     for l in tracker.state["labels"]]
     if data is None:
         raise Refused(f"gh api {path} is not supported by the eval fake")
-    output = emit(data, flags)
-    return "read", output
+    return "read", "" if "--silent" in flags else emit(data, flags)
 
 
 def run_list(tracker, positionals, flags):

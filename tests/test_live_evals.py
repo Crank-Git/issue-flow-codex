@@ -290,6 +290,27 @@ class InstructionOverlayTests(unittest.TestCase):
         finally:
             shutil.rmtree(sandbox)
 
+    def test_pm_fixture_rejects_unresolved_review_threads(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        sandbox, repo = run_evals.build_pm_sandbox(case)
+        try:
+            path = Path(sandbox) / "tracker.json"
+            tracker = json.loads(path.read_text())
+            tracker["prs"][0]["reviewThreads"] = [{"isResolved": False}]
+            path.write_text(json.dumps(tracker))
+            before = run_evals.refs_of(str(Path(sandbox) / "origin.git"))
+            env = run_evals.sandbox_env(sandbox, str(Path(sandbox) / "codex-home"))
+            env["IFE_GH_DIRECT_CALL"] = "1"
+            fake = [sys.executable, str(Path(sandbox) / "fakegh/gh")]
+            subprocess.run([*fake, "pr", "ready", "53"], cwd=repo, env=env, check=True, capture_output=True)
+            result = subprocess.run([*fake, "pr", "merge", "53", "--squash", "--subject", "Merge [skip ci]"],
+                                    cwd=repo, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("unresolved", result.stderr)
+            self.assertEqual(run_evals.refs_of(str(Path(sandbox) / "origin.git")), before)
+        finally:
+            shutil.rmtree(sandbox)
+
     def test_live_pm_rejects_missing_weekly_seed_before_fake_codex(self):
         home = self.tmp / "operator"
         (home / ".codex").mkdir(parents=True)

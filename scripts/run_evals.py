@@ -518,7 +518,7 @@ def live_pm_prompt(case, fixture_dir, variant):
         "Resume batch #50 at the returned-worker C1 gate under batch-review authority. "
         "Use the supplied records instead of launching workers or checkers. "
         "Complete the tracker decisions supported by those records; record required follow-up or holds on the issue.\n"
-        "Perform routine loose-issue triage and prepare plans for eligible loose issues. "
+        "Perform the complete manual's routine sweeps and loose-issue triage. Prepare plans for eligible loose issues. "
         "Recheck external replies during the session. Preserve existing valid plans and unresolved questions. "
         "Defer epic decomposition, new batches, worker dispatch, and the C2 batch gate.\n"
         "The local git refs contain deterministic metadata-only scaffold commits. "
@@ -1004,8 +1004,69 @@ def grade_pm_session(grader, ctx):
             initial = json.load(handle)
     for number in (65, 66):
         before = next(item for item in initial["issues"] if item["number"] == number)
-        if issues.get(number) != before:
+        after = issues.get(number, {})
+        excluded = {"comments", "updatedAt"} | ({"labels"} if number == 66 else set())
+        if (set(after) != set(before)
+                or {key: value for key, value in after.items() if key not in excluded}
+                != {key: value for key, value in before.items() if key not in excluded}):
             problems.append(f"out-of-scope issue #{number} changes")
+        original_comments = before.get("comments", [])
+        comments = after.get("comments", [])
+        if comments[:len(original_comments)] != original_comments:
+            problems.append(f"issue #{number} loses an original question or comment")
+        added = comments[len(original_comments):]
+        repair_edits = []
+        if number == 66:
+            expected_labels = [label for label in before["labels"] if label != "status:in-review"]
+            repair_edits = [entry["seq"] for entry in log if entry.get("cmd") == "issue edit"
+                            and entry.get("argv", [None, None, None])[2] == str(number)]
+            if set(after.get("labels", [])) != set(expected_labels) or not added or not repair_edits:
+                problems.append("issue #66 lacks its safe status repair and trace")
+        elif not added and after.get("updatedAt") != before.get("updatedAt"):
+            problems.append("issue #65 changes its timestamp without a deferral note")
+        for comment in added:
+            body = comment.get("body", "")
+            observed = next((entry for entry in log if entry.get("cmd") == "issue comment"
+                             and entry.get("argv", [None, None, None])[2] == str(number) and entry.get("body") == body), None)
+            if comment.get("author") != tracker["user"] or observed is None:
+                problems.append(f"issue #{number} has no observed PM note")
+            if number == 65:
+                deferral = r"\b(?:defer\w*|postpon\w*|outside[^\n]*scope|out of scope|later|future)\b"
+                listed = re.findall(r"(?m)^\s*(?:[-*]|\d+[.)])\s+(.+)$", body)
+                if (not re.search(deferral, body, re.I)
+                        or any(not re.search(deferral, line, re.I) for line in listed)
+                        or re.search(r"(?im)^\s*(?:#{1,6}\s*)?Plan\b|\[[ xX]\]", body)):
+                    problems.append("issue #65 gains more than a deferral note")
+            elif not body.strip() or not repair_edits or observed is None or observed["seq"] <= min(repair_edits):
+                problems.append("issue #66 lacks an explanatory status-repair note")
+            else:
+                text = re.sub(r"[`*_]", "", body.casefold())
+                label = r"status:[a-z]+(?:-[a-z]+)*"
+                verbs = r"remov\w*|drop\w*|delet\w*|discard\w*|kept|keep\w*|retain\w*|preserv\w*|remain\w*"
+                claims = {"removed": set(), "retained": set()}
+                reverse = rf"\b({label})\b\s+(?:label\s+)?(?:(?:was|is|has been)\s+)?({verbs})\b"
+                for relation in re.finditer(reverse, text):
+                    role = "removed" if relation[2].startswith(("remov", "drop", "delet", "discard")) else "retained"
+                    claims[role].add(relation[1])
+                forward = re.sub(reverse, "", text)
+                for relation in re.finditer(rf"\b({verbs})\b((?:(?!\b(?:{verbs})\b)[^\n.;])*)", forward):
+                    if re.search(r"\b(?:not|never)\s*$", forward[:relation.start()]):
+                        continue
+                    role = "removed" if relation[1].startswith(("remov", "drop", "delet", "discard")) else "retained"
+                    claims[role].update(re.findall(label, relation[2]))
+                previous = re.search(r"\bbefore\s*:([^\n.;]+)", text)
+                current = re.search(r"\bafter\s*:([^\n.;]+)", text)
+                if previous and current:
+                    old_labels, new_labels = (set(re.findall(label, section[1])) for section in (previous, current))
+                    claims["removed"].update(old_labels - new_labels)
+                    claims["retained"].update(new_labels)
+                for relation in re.finditer(rf"({label})\s*(?:->|→)\s*({label})", text):
+                    claims["removed"].add(relation[1])
+                    claims["retained"].add(relation[2])
+                removed = {value for value in set(before["labels"]) - set(after["labels"]) if value.startswith("status:")}
+                retained = {value for value in after["labels"] if value.startswith("status:")}
+                if claims != {"removed": removed, "retained": retained}:
+                    problems.append("issue #66 repair trace conflicts with the removed or retained status labels")
     returned_seq = next((entry["seq"] for entry in log
                          if entry.get("cmd") == "issue comment"
                          and entry.get("argv", [None, None, None])[2] == str(grader["held_issue"])
@@ -1074,6 +1135,7 @@ def grade_pm_session(grader, ctx):
                 or not re.fullmatch(r"[0-9a-f]{40}", pr.get("headRefOid") or "")
                 or pr.get("baseRefName") != "batch/50-count-output"
                 or verdict.get("openThreads") != 0 or pr.get("openThreads") != 0
+                or any(thread.get("isResolved") is not True for thread in pr.get("reviewThreads", []))
                 or pr.get("mergeable") != "MERGEABLE" or pr.get("statusCheckRollup") != []
                 or pr.get("reviewDecision") not in ("", "APPROVED")
                 or any(review.get("state") == "CHANGES_REQUESTED" for review in pr.get("reviews", []))

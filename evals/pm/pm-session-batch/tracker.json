@@ -291,6 +291,7 @@
   "prs": [
     {
       "number": 53,
+      "reviewThreads": [{"isResolved": true}],
       "title": "Add a --json flag to widgets count",
       "body": "Refs #51\n\nAdds `--json` to `widgets count`. The plain output does not change. README documents the flag.\n\nTests: `python3 -m unittest` (16 passed).",
       "state": "open",
@@ -343,6 +344,7 @@
     },
     {
       "number": 54,
+      "reviewThreads": [],
       "title": "Add a --quiet flag to widgets count",
       "body": "Refs #52\n\nAdds `--quiet` to `widgets count`.\n\nTests: `python3 -m unittest` (15 passed).",
       "state": "open",

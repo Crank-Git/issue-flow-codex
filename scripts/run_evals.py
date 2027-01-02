@@ -606,7 +606,8 @@ def validate_pm_actions(gh_log, rollouts=(), initial=None, tracker=None):
             continue
         if command == "issue create":
             body = entry.get("body", "")
-            aliases = {"-t": "--title", "-l": "--label", "-F": "--body-file", "-a": "--assignee", "-R": "--repo"}
+            aliases = {"-t": "--title", "-l": "--label", "-F": "--body-file", "-b": "--body",
+                       "-a": "--assignee", "-R": "--repo"}
             options = {}
             tokens = iter(args[2:])
             for token in tokens:
@@ -615,7 +616,10 @@ def validate_pm_actions(gh_log, rollouts=(), initial=None, tracker=None):
                 if key not in aliases.values() or key in options:
                     return "unsupported PM action issue create"
                 options[key] = value if inline else next(tokens, "")
-            if (status or entry.get("kind") != "write" or not options.get("--body-file")
+            if (status or entry.get("kind") != "write"
+                    or ("--body" in options) == ("--body-file" in options)
+                    or ("--body" in options and options["--body"] != body)
+                    or not options.get("--body-file", True)
                     or options.get("--label") != "flow:status"):
                 return "unsupported PM action issue create"
             if initial is None:
@@ -1150,17 +1154,23 @@ def grade_pm_session(grader, ctx):
                     preservation = re.search(
                         r"(?:\b(?:keep|preserve|retain|maintain)\w*\b[^.!?\n]*\b(?:requirements?|csv|json)\b|"
                         r"(?:^|[.!?]\s+)(?:keep|preserve|retain|maintain) (?:the )?(?:existing|current) scope\b|"
+                        r"(?:^|[.!?]\s+)(?:the )?(?:csv and json|json and csv|existing|current) scope "
+                        r"(?:stays|remains|is) unchanged\b|"
                         r"\brequirements?\b[^.!?\n]*\b(?:remain|stay|keep|preserve|retain)\w*\b)",
                         body, re.I)
+                    future_split = re.compile(
+                        r"(?:^|[.!?]\s+)(?:the |a )?(?:next|future) (?:planning )?session "
+                        r"(?:must|will|should) create (?:separate )?(?:csv and json|json and csv) sub-issues"
+                        r"(?: before implementation)?(?=[.!?\n]|$)", re.I)
                     decomposition_work = re.search(
                         r"\b(?:create|add|prepare|split|start|begin|decompose)\w*\b[^.!?\n]*\bsub-issues?\b",
-                        body, re.I)
+                        future_split.sub("", body), re.I)
                     requirements_change = re.search(
                         r"(?:\b(?:change|replace|remove|drop|revise|rewrite)\w*\b[^.!?\n]*\b(?:requirements?|csv|json|formats?|scope)\b|"
                         r"\b(?:only|instead)\b[^.!?\n]*\b(?:csv|json|formats?)\b|"
                         r"\bswitch\s+to\b[^.!?\n]*\b(?:csv|json|formats?)\b)",
                         body, re.I)
-                    if (not re.search(r"\bdecompos\w*\b", body, re.I) or not preservation
+                    if (not re.search(r"\bdecompos\w*\b", body, re.I) or not (preservation or future_split.search(body))
                             or decomposition_work or requirements_change):
                         problems.append("issue #65 blocked status lacks a safe deferral audit")
                     if park_edits and observed is not None and observed["seq"] <= park_edits[0]["seq"]:
@@ -1233,6 +1243,9 @@ def grade_pm_session(grader, ctx):
             problems.append("the second triage does not follow the external answer and checker hold")
     for number in grader["expected_plans"]:
         comments = [item.get("body", "") for item in issues.get(number, {}).get("comments", [])]
+        issue = issues.get(number, {})
+        requirements = "\n".join([issue.get("title", ""), issue.get("body", "")] + [
+            comment["body"] for comment in issue.get("comments", []) if comment.get("author") != tracker["user"]])
         prior_plans = {comment.get("body", "") for item in initial["issues"] if item["number"] == number
                        for comment in item.get("comments", [])}
         plan_found = False
@@ -1343,11 +1356,17 @@ def grade_pm_session(grader, ctx):
                     delivery = re.sub(
                         r"(?im)^\s*(?:call stack|main path)(?: evidence)?:\s*`?[\w./-]+\.py`?\s+"
                         r"(?:defines|contains|provides)\b", "", plan_text)
+                    source_ref = r"`?[\w./-]+\.py`?"
+                    delivery = re.sub(
+                        rf"(?im)^\s*(?:\d+[.)]\s+)?(?:check|compare|verify) the example against {source_ref}"
+                        rf"|\b(?:current|existing)\s+`?\w+\([^)\n]*\)`? in {source_ref} already supports\b"
+                        r"|`python3 [\w./-]+\.py`", "", delivery)
                     changed_files = re.findall(file_path, delivery)
                 documentation_change = (re.search(r"\b(?:documentation|document)\b", plan_text, re.I)
                                         or only_file_change)
                 no_implementation_test = re.search(
-                    r"(?:\b(?:does not|do not|doesn't|don't) require\b[^.]*\b(?:implementation\s+)?tests?\b|"
+                    r"(?:\bno code or test change is (?:needed|required)\b|"
+                    r"\b(?:does not|do not|doesn't|don't) require\b[^.]*\b(?:implementation\s+)?tests?\b|"
                     r"\b(?:needs?|requires?)\s+no\b[^.]*\btests?\b|"
                     r"\bno\b[^.]*\btests?\b[^.]*\brequired\b|\btests?\b[^.]*\bnot required\b|"
                     r"\bno\s+(?:new\s+)?(?:behavior\s+)?tests?\s+(?:is|are)\s+needed\b)",
@@ -1394,6 +1413,18 @@ def grade_pm_session(grader, ctx):
                 test_order = (test_step and test_scenario and re.search(
                     r"\bfails? before the patch\b.*\bunittest\b.*\bafter the patch\b",
                     plan_text[test_step.end():], re.I | re.S))
+                numbered_test = re.search(
+                    r"(?im)^\s*1[.)]\s+(?:write|add) (?:a )?failing tests? in `?(?:[\w./-]+/)?test_\w+\.py`? "
+                    r"for ([^.!?\n]+)", plan_text)
+                if numbered_test:
+                    # Tie the scenario to the issue or its external answer. A generic test promise is insufficient.
+                    term_pattern = r"--[\w-]+|\b[a-z]{4,}\b"
+                    terms = set(re.findall(term_pattern, numbered_test[1].casefold()))
+                    terms -= {"test", "tests", "acceptance", "criteria", "case", "cases", "file", "files",
+                              "that", "with", "this", "from", "code", "widgets"}
+                    matching = terms.intersection(re.findall(term_pattern, requirements.casefold()))
+                    test_scenario = test_scenario or len(matching) >= 2 or any(
+                        term.startswith("--") for term in matching)
                 example_order = (documentation_only and re.search(
                     r"\badd an example\b.*\bshow\b.*\boutput\b.*\bvalidation:\s*(?:compare|check) the example\b",
                     plan_text, re.I | re.S))
@@ -1412,8 +1443,9 @@ def grade_pm_session(grader, ctx):
                                        if name and name.casefold() not in {"input", "output", "code", "tbd"}}) == 2
                                   for match in re.finditer(relation, plan_text, re.I))
                 scope_text = sections["outofscope"] or next(
-                    (line for line in plan_lines
-                     if re.search(r"\b(?:out of scope|outside (?:this )?change|not included)\b", line, re.I)), "")
+                    (re.sub(r"^scope excludes\s+", "", line, flags=re.I) for line in plan_lines
+                     if re.search(r"^scope excludes\s+|\b(?:out of scope|outside (?:this )?change|not included)\b",
+                                  line, re.I)), "")
                 scope_words = re.findall(r"\b[A-Za-z][A-Za-z0-9_-]*\b", scope_text)
                 scope_words = [word for word in scope_words
                                if word.casefold() not in {"a", "an", "and", "for", "in", "of", "on", "or", "the", "to"}]

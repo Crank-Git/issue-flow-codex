@@ -22,6 +22,55 @@ import run_evals  # noqa: E402
 
 
 class InstructionOverlayTests(unittest.TestCase):
+    def test_pm_discovery_returns_no_deployments_or_successful_checks(self):
+        case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
+        sandbox, repo = run_evals.build_pm_sandbox(case)
+        self.addCleanup(shutil.rmtree, sandbox)
+        env = run_evals.sandbox_env(sandbox, str(Path(sandbox) / "codex-home"))
+        env["IFE_GH_DIRECT_CALL"] = "1"
+        tracker = Path(sandbox) / "tracker.json"
+        before = tracker.read_bytes()
+        sha = json.loads(before)["_pm_git"]["base"]
+        fake = str(Path(sandbox) / "fakegh/gh")
+
+        def request(path, *args):
+            return subprocess.run([fake, "api", path, *args], cwd=repo, env=env, capture_output=True, text=True)
+
+        root = "repos/acme/widgets/"
+        for path, args, expected in (
+                ("deployments", [], []), ("deployments?environment=production&per_page=1", [], []),
+                ("deployments", ["-X", "GET", "-f", "ref=batch/50-count-output", "-F", "per_page=100"], []),
+                ("environments", [], {"total_count": 0, "environments": []}),
+                ("commits/main/statuses", [], []),
+                (f"commits/{sha}/check-runs", [], {"total_count": 0, "check_runs": []}),
+                ("commits/batch%2F50-count-output/status", [],
+                 {"total_count": 0, "statuses": [], "state": "pending", "sha": sha})):
+            with self.subTest(path=path, args=args):
+                result = request(root + path, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), expected)
+        result = request(root + "deployments", "--paginate", "--silent")
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+        result = request(root + "deployments/1/statuses")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("404", result.stderr)
+        log = Path(sandbox) / "gh-log.jsonl"
+        self.assertIsNone(run_evals.validate_pm_actions(run_evals.read_jsonl(log)))
+        for path, args in (("repos/other/widgets/deployments", []), (root + "deployments", ["-X", "POST"]),
+                           (root + "deployments", ["-f", "ref=main"]), (root + "deployments", ["-X", "DELETE"]),
+                           (root + "deployments", ["-X", "GET", "--input", "-"]),
+                           (root + "deployments", ["--hostname", "other.example"]),
+                           (root + "deployments", ["-X", "DELETE", "-X", "GET"]),
+                           (root + "deployments", ["--force"]),
+                           (root + "deployments?per_page=101", []), (root + "deployments?page=0", []),
+                           (root + "deployments?ref=a&ref=b", []), (root + "deployments?force=true", []),
+                           (root + "deployments/1/statuses", ["-X", "POST"]),
+                           (root + "commits/main/status", ["-X", "PATCH"])):
+            with self.subTest(path=path, args=args):
+                self.assertEqual(request(path, *args).returncode, 1)
+                self.assertEqual(run_evals.read_jsonl(log)[-1]["kind"], "error")
+        self.assertEqual(before, tracker.read_bytes())
+
     def test_pm_branch_and_commit_reads_follow_the_local_merge(self):
         case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
         sandbox, repo = run_evals.build_pm_sandbox(case)

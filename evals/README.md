@@ -142,6 +142,9 @@ Trusted text keeps its existing author and permission checks. Thread-resolution 
 
 Global sweeps can add deferral notes to excluded epics. They can also repair split status labels with explanatory notes.
 Notes can use different wording and paragraph formats. Repair notes follow the observed status change.
+The repair trace identifies the removed and retained status labels consistently with the actual change.
+The grader accepts role words, label-first statements, and before/after descriptions with Markdown.
+Generic notes and swapped or incomplete status claims fail.
 
 The grader preserves original comments, questions, body, assignees, state, and other structural fields.
 The parked question keeps `status:needs-feedback` after the duplicate working label is removed.

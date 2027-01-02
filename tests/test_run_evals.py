@@ -416,7 +416,11 @@ class PmSuiteTest(RunnerCase):
             ("Decomposition stays deferred by the session scope. Prepare sub-issues in a later session.",
              "status repair: removed status:in-review, kept status:needs-feedback\n\nThe question remains open."),
             ("## Deferred\n\n- This work remains outside the current session scope.",
-             "Labels normalized. The original worker question remains on hold."),
+             "The working label `status:in-review` was removed; **status:needs-feedback** was retained. The question remains open."),
+            ("This epic is postponed until a later session.",
+             "### Status audit\n\n- Dropped: **status:in-review**\n- Preserved: `status:needs-feedback`"),
+            ("Epic work stays deferred.",
+             "Before: status:in-review and status:needs-feedback. After: status:needs-feedback."),
         )):
             self.out = self.tmp / f"sweep-{index}"
             actions = [original[0], ["issue", "comment", "65", "--body", defer],
@@ -424,6 +428,19 @@ class PmSuiteTest(RunnerCase):
                        ["issue", "comment", "66", "--body", repair], *original[1:]]
             with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
                 self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 0)
+
+    def test_pm_sweep_requires_an_accurate_status_repair_trace(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        notes = ("Labels normalized. The original worker question remains on hold.",
+                 "Removed status:needs-feedback; retained status:in-review.",
+                 "Removed status:in-review.", "Kept status:needs-feedback.")
+        for index, note in enumerate(notes):
+            with self.subTest(note=note):
+                self.out = self.tmp / f"bad-trace-{index}"
+                actions = [[*action[:4], note] if action[:3] == ["issue", "comment", "66"] else action
+                           for action in source["actions"]]
+                with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+                    self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
 
     def test_pm_sweep_rejects_decomposition_and_lost_question_state(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]

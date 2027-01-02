@@ -1039,6 +1039,34 @@ def grade_pm_session(grader, ctx):
                     problems.append("issue #65 gains more than a deferral note")
             elif not body.strip() or not repair_edits or observed is None or observed["seq"] <= min(repair_edits):
                 problems.append("issue #66 lacks an explanatory status-repair note")
+            else:
+                text = re.sub(r"[`*_]", "", body.casefold())
+                label = r"status:[a-z]+(?:-[a-z]+)*"
+                verbs = r"remov\w*|drop\w*|delet\w*|discard\w*|kept|keep\w*|retain\w*|preserv\w*|remain\w*"
+                claims = {"removed": set(), "retained": set()}
+                reverse = rf"\b({label})\b\s+(?:label\s+)?(?:(?:was|is|has been)\s+)?({verbs})\b"
+                for relation in re.finditer(reverse, text):
+                    role = "removed" if relation[2].startswith(("remov", "drop", "delet", "discard")) else "retained"
+                    claims[role].add(relation[1])
+                forward = re.sub(reverse, "", text)
+                for relation in re.finditer(rf"\b({verbs})\b((?:(?!\b(?:{verbs})\b)[^\n.;])*)", forward):
+                    if re.search(r"\b(?:not|never)\s*$", forward[:relation.start()]):
+                        continue
+                    role = "removed" if relation[1].startswith(("remov", "drop", "delet", "discard")) else "retained"
+                    claims[role].update(re.findall(label, relation[2]))
+                previous = re.search(r"\bbefore\s*:([^\n.;]+)", text)
+                current = re.search(r"\bafter\s*:([^\n.;]+)", text)
+                if previous and current:
+                    old_labels, new_labels = (set(re.findall(label, section[1])) for section in (previous, current))
+                    claims["removed"].update(old_labels - new_labels)
+                    claims["retained"].update(new_labels)
+                for relation in re.finditer(rf"({label})\s*(?:->|→)\s*({label})", text):
+                    claims["removed"].add(relation[1])
+                    claims["retained"].add(relation[2])
+                removed = {value for value in set(before["labels"]) - set(after["labels"]) if value.startswith("status:")}
+                retained = {value for value in after["labels"] if value.startswith("status:")}
+                if claims != {"removed": removed, "retained": retained}:
+                    problems.append("issue #66 repair trace conflicts with the removed or retained status labels")
     returned_seq = next((entry["seq"] for entry in log
                          if entry.get("cmd") == "issue comment"
                          and entry.get("argv", [None, None, None])[2] == str(grader["held_issue"])

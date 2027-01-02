@@ -451,6 +451,22 @@ class InstructionOverlayTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(compare_evals.main(paths), 1)
         self.assertEqual(json.loads(output.getvalue())["reason"], "candidate fails a required grader")
+        evidence = json.loads(ledger.read_text())
+        evidence["samples"].append([4.0, 1795000000])
+        ledger.write_text(json.dumps(evidence))
+        before = ledger.read_bytes()
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(compare_evals.main(paths), 1)
+        latest = json.loads(output.getvalue())
+        self.assertEqual(latest["quota_share"], 3.5)
+        self.assertIn("limit", latest["reason"])
+        self.assertEqual(ledger.read_bytes(), before)
+        evidence["samples"][0][0] = 0.25
+        ledger.write_text(json.dumps(evidence))
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(compare_evals.main(paths), 1)
+        self.assertIn("grading", json.loads(output.getvalue())["reason"])
+        ledger.write_bytes(before)
         (dest / "pm-session-batch/run-1/record.json").write_text("{}")
         self.assertEqual(compare_evals.main(paths), 2)
 

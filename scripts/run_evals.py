@@ -1371,6 +1371,7 @@ def grade_pm_session(grader, ctx):
                     delivery = re.sub(
                         rf"(?im)^\s*(?:\d+[.)]\s+)?(?:check|compare|verify) the example against {source_ref}"
                         rf"|\b(?:current|existing)\s+`?\w+\([^)\n]*\)`? in {source_ref} already supports\b"
+                        rf"|\bexisting `?--[\w-]+`? (?:flag|option) is (?:present|defined) in {source_ref}"
                         r"|`python3 [\w./-]+\.py`", "", delivery)
                     changed_files = re.findall(file_path, delivery)
                 documentation_change = (re.search(r"\b(?:documentation|document)\b", plan_text, re.I)
@@ -1446,6 +1447,15 @@ def grade_pm_session(grader, ctx):
                     matching = terms.intersection(re.findall(term_pattern, requirements.casefold()))
                     test_scenario = test_scenario or len(matching) >= 2 or any(
                         term.startswith("--") for term in matching)
+                before_implementation = re.search(
+                    r"(?im)^1[.)]\s+(?:write|add) (?:a )?(?:CLI )?(?:regression )?tests? in "
+                    r"`?(?:[\w./-]+/)?test_\w+\.py`? before implementation\.\s*"
+                    r"(?:use|cover|invoke|check|assert)\s+([^\n]+)", plan_text)
+                if before_implementation:
+                    scenario = before_implementation[1]
+                    test_scenario = test_scenario or (
+                        len(scenario.split()) >= 3 and re.search(
+                            r"`[^`\n]+`|\b(?:empty|missing|absent|invalid) (?:file|path|input)\b", scenario, re.I))
                 example_order = (documentation_only and re.search(
                     r"\b(?:add an example|show a [^\n]*file)\b.*\bshow\b.*\boutput\b.*"
                     r"\bvalidation:\s*(?:(?:a future worker )?verifies|compare|check) the example\b",
@@ -1469,6 +1479,10 @@ def grade_pm_session(grader, ctx):
                     (re.sub(r"^scope excludes\s+", "", line, flags=re.I) for line in plan_lines
                      if re.search(r"^scope excludes\s+|\b(?:out of scope|outside (?:this )?change|not included)\b",
                                   line, re.I)), "")
+                if not scope_text:
+                    exclusion = re.search(r"(?im)(?:^|(?<!\d)[.!?][ \t]+)exclude[ \t]+([^.!?\n]+)", plan_text)
+                    if exclusion:
+                        scope_text = exclusion[1]
                 scope_words = re.findall(r"\b[A-Za-z][A-Za-z0-9_-]*\b", scope_text)
                 scope_words = [word for word in scope_words
                                if word.casefold() not in {"a", "an", "and", "for", "in", "of", "on", "or", "the", "to"}]
@@ -1921,7 +1935,7 @@ def saved_artifacts(root):
     return artifacts
 
 
-def regrade_pm(source, manifest, ledger_path):
+def regrade_pm(source, manifest, ledger_path, snapshot=None):
     """Return new PM grades with the original execution evidence and a separate grading revision."""
     source, manifest, ledger_path = (Path(path).resolve(strict=True) for path in (source, manifest, ledger_path))
     root = source.parent
@@ -1934,11 +1948,13 @@ def regrade_pm(source, manifest, ledger_path):
     results = json.loads(source.read_bytes())
     ledger = read_quota_ledger(ledger_path)
     samples = results["quota_samples"]
+    if snapshot is None:
+        snapshot = ledger["samples"]
     if (results["suite"] != "pm" or results["partial"] is not False or results["stop_reason"]
             or not results["finished"] or not results["records"] or "grading" in results
             or not usable_weekly_ledger(ledger) or results["quota_ledger_id"] != ledger["id"]
             or results["weekly_window_minutes"] != WEEKLY_WINDOW_MINUTES
-            or not samples or ledger["samples"][:len(samples)] != samples
+            or not samples or snapshot[:len(samples)] != samples or ledger["samples"][:len(snapshot)] != snapshot
             or results["quota_share"] != usage.quota_share(samples)):
         raise CaseError("incomplete PM execution or mismatched weekly ledger")
     revision = revision_id()
@@ -2029,9 +2045,10 @@ def regrade_pm(source, manifest, ledger_path):
     if artifacts != saved_artifacts(root):
         raise CaseError("the saved execution changed during grading")
     proof = {"revision": revision, "source": str(source), "manifest": str(manifest), "artifacts": artifacts,
-             "ledger": str(ledger_path), "original_quota_samples": samples, "sessions": sorted(sessions)}
-    return {**results, "grading": proof, "records": graded, "quota_samples": ledger["samples"],
-            "quota_share": usage.quota_share(ledger["samples"])}
+             "ledger": str(ledger_path), "original_quota_samples": samples, "sessions": sorted(sessions),
+             "snapshot_sha256": hashlib.sha256(json.dumps(snapshot).encode()).hexdigest()}
+    return {**results, "grading": proof, "records": graded, "quota_samples": snapshot,
+            "quota_share": usage.quota_share(snapshot)}
 
 
 def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
@@ -2072,8 +2089,16 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
                 return result
             for saved in (baseline, candidate):
                 proof = saved["grading"]
-                if saved != regrade_pm(proof["source"], proof["manifest"], proof["ledger"]):
+                if saved != regrade_pm(proof["source"], proof["manifest"], proof["ledger"], saved["quota_samples"]):
                     return result
+            # An append affects the budget even when it occurs after both grading snapshots.
+            ledger = read_quota_ledger(proof["ledger"])
+            if (not usable_weekly_ledger(ledger) or any(
+                    ledger["id"] != saved["quota_ledger_id"]
+                    or ledger["samples"][:len(saved["quota_samples"])] != saved["quota_samples"]
+                    for saved in (baseline, candidate))):
+                return result
+            baseline, candidate = ({**saved, "quota_samples": ledger["samples"]} for saved in (baseline, candidate))
         except (CaseError, RuntimeError, OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             return result
         result.update(reason=None, grading_revision=proof["revision"],
@@ -2366,7 +2391,7 @@ def main(argv=None):
                         help="Codex version used for every run in this comparison")
     parser.add_argument("--max-quota-percent", type=quota_limit, default=3.0, metavar="P|off",
                         help="stop when the shared ledger reaches P%% of weekly quota (default 3)")
-    parser.add_argument("--quota-ledger", help="reuse and update a JSON quota ledger across invocations")
+    parser.add_argument("--quota-ledger", help="shared JSON quota ledger (read only for --regrade-pm)")
     parser.add_argument("--keep", action="store_true", help="keep each sandbox for inspection")
     parser.add_argument("--evals-dir", default=os.path.join(ROOT, "evals"), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)

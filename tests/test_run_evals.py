@@ -410,6 +410,32 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_plan_checks_a_numbered_cli_test_before_implementation(self):
+        case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
+        plan = ("## Plan (PM)\nReport a missing file through the CLI.\n"
+                "1. Write a CLI regression test in `test_widgets.py` before implementation. "
+                "Use a temporary directory with no `missing.txt` file.\n"
+                "2. Assert exit 1 and empty stdout.\n3. Handle FileNotFoundError in widgets.py.\n"
+                "Call stack: main(argv) -> count(path) -> open(path).\n"
+                "Exclude other file errors, count rules, and new flags.")
+        doc = ("## Plan (PM)\nThe existing `--verbose` flag is present in `widgets.py`.\n"
+               "1. Update `README.md` with an example.\n2. Show the exact output.\n"
+               "Call stack: main(argv) -> count(path) -> verbose output.\n"
+               "This issue changes documentation only. No new behavior test is required.\n"
+               "Use a conventional documentation commit. Exclude new flags, output changes, and installation.")
+        for index, (number, body) in enumerate((
+                ("61", plan), ("68", doc),
+                ("61", plan.replace("before implementation", "after implementation")),
+                ("61", plan.replace("Use a temporary directory with no `missing.txt` file.", "Cover all criteria.")),
+                ("61", plan.replace("Exclude other", "Do not exclude other")),
+                ("68", doc.replace("is present in", "requires changes to")),
+                ("68", doc.replace("Exclude new", "Include new")))):
+            self.out = self.tmp / f"numbered-cli-{index}"
+            actions = [[*a[:4], body] if a[:3] == ["issue", "comment", number] else a for a in case["actions"]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index >= 2))
+
     def test_pm_plan_checks_the_scenario_after_the_test_file(self):
         case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
         plan = ("## Plan (PM)\nVertical slice: report a missing stock file through the command interface.\n"

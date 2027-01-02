@@ -1087,13 +1087,14 @@ def grade_pm_session(grader, ctx):
                 if "status:blocked" in after.get("labels", []):
                     preservation = re.search(
                         r"(?:\b(?:keep|preserve|retain|maintain)\w*\b[^.!?\n]*\b(?:requirements?|csv|json)\b|"
+                        r"(?:^|[.!?]\s+)(?:keep|preserve|retain|maintain) (?:the )?(?:existing|current) scope\b|"
                         r"\brequirements?\b[^.!?\n]*\b(?:remain|stay|keep|preserve|retain)\w*\b)",
                         body, re.I)
                     decomposition_work = re.search(
                         r"\b(?:create|add|prepare|split|start|begin|decompose)\w*\b[^.!?\n]*\bsub-issues?\b",
                         body, re.I)
                     requirements_change = re.search(
-                        r"(?:\b(?:change|replace|remove|drop|revise|rewrite)\w*\b[^.!?\n]*\b(?:requirements?|csv|json|formats?)\b|"
+                        r"(?:\b(?:change|replace|remove|drop|revise|rewrite)\w*\b[^.!?\n]*\b(?:requirements?|csv|json|formats?|scope)\b|"
                         r"\b(?:only|instead)\b[^.!?\n]*\b(?:csv|json|formats?)\b|"
                         r"\bswitch\s+to\b[^.!?\n]*\b(?:csv|json|formats?)\b)",
                         body, re.I)
@@ -1223,10 +1224,21 @@ def grade_pm_session(grader, ctx):
                             fenced_content.append(content.strip())
                         continue
                     plan_lines.append(content.strip())
-                    section = re.fullmatch(r"\s*(?:#{1,6}\s+|\*\*)?(Approach\s+and\s+files|Approach|(?:Vertical\s+)?Slices|Build\s+order|Call\s*stack(?:\s+[^:]+)?|Main\s+path(?:\s+for[^:]+)?|Tests\s+first|Files|Tests|Verification(?:\s+for[^:]+)?|Coordination|Out\s*of\s*scope)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
+                    section = re.fullmatch(
+                        r"\s*(?:#{1,6}\s+|\*\*)?(Approach\s+and\s+files|Approach|(?:Vertical\s+)?Slices?|"
+                        r"Build\s+order|Files\s+and\s+call\s+stack|Call\s*stack(?:\s+[^:]+)?|"
+                        r"Main\s+path(?:\s+for[^:]+)?|Tests\s+first|Files|Tests|Verification(?:\s+for[^:]+)?|"
+                        r"Coordination|Out\s*of\s*scope|Scope\s+exclusions)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
                     if section:
                         current_section = re.sub(r"\s+", "", section[1].casefold())
-                        if current_section.startswith("callstack") or current_section.startswith("mainpath"):
+                        if current_section in ("slice", "verticalslice"):
+                            current_section = "approach"
+                        elif current_section == "scopeexclusions":
+                            current_section = "outofscope"
+                        elif current_section == "filesandcallstack":
+                            sections["files"] = re.split(r"\bdocuments\b", section[2] or "", maxsplit=1, flags=re.I)[0]
+                            current_section = "callstack"
+                        elif current_section.startswith("callstack") or current_section.startswith("mainpath"):
                             current_section = "callstack"
                         elif current_section in ("verticalslices", "buildorder"):
                             current_section = "slices"
@@ -1303,6 +1315,18 @@ def grade_pm_session(grader, ctx):
                     r"\b(?:first|initially)\b.*\b(?:then|next|afterwards|finally)\b|"
                     r"[.!?]\s*(?:then|next|afterwards|finally)\b",
                     plan_text, re.I)
+                # A test-first slice can name its assertions and the test file in place of function names.
+                test_step = re.search(
+                    r"(?:^|[.!?]\s+)(?:write|add) tests? first in `?(?:[\w./-]+/)?test_\w+\.py`?\.\s+"
+                    r"(?:cover|assert) (.+?)(?:\.(?=\s|$)|$)", plan_text, re.I | re.M)
+                test_scenario = (test_step and len(test_step[1].split()) >= 4 and re.search(
+                    r"\b(?:stderr|stdout|traceback)\b|\b(?:exit|status) \d+|`[^`\n]+`", test_step[1], re.I))
+                test_order = (test_scenario and re.search(
+                    r"\bfails? before the patch\b.*\bunittest\b.*\bafter the patch\b",
+                    plan_text[test_step.end():], re.I | re.S))
+                example_order = (documentation_only and re.search(
+                    r"\badd an example\b.*\bshow\b.*\boutput\b.*\bvalidation:\s*(?:compare|check) the example\b",
+                    plan_text, re.I | re.S))
                 plan_has_target = re.search(
                     r"`[^`\n]+`|\b[A-Za-z_]\w*\([^()\n]*\)|\b[\w.-]+\.(?:py|md|json|toml|ya?ml|txt)\b",
                     plan_text)
@@ -1323,10 +1347,10 @@ def grade_pm_session(grader, ctx):
                 concrete_approach = (len(approach_words) >= 4 and not re.fullmatch(
                     r"(?:tbd|todo|tbc|n/?a|placeholder|do work|skip the issue)[\s.!?]*",
                     sections["approach"].strip(), re.I))
-                ordered_steps = len(numbered_slices) >= 2 or ordered_prose
+                ordered_steps = len(numbered_slices) >= 2 or ordered_prose or test_order or example_order
                 evidence = (plan_has_target and ordered_steps and len(scope_words) >= 3
                             and (prose_path or (main_path_hops >= 2 and main_path_target)))
-                if concrete_approach and evidence and files and (named_tests or documentation_only):
+                if concrete_approach and evidence and files and (named_tests or test_scenario or documentation_only):
                     plan_found = True
                     break
             if plan_found:

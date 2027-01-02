@@ -410,6 +410,60 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_plan_requires_a_test_scenario_and_order_for_one_slice(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        plan = ("## Plan (PM)\nSlice: report a missing stock file through the command interface.\n"
+                "Files and call stack: widgets.py main(argv) -> count(args.path) -> open(path).\n"
+                "Write tests first in test_widgets.py. Cover exact stderr, exit 1 and no traceback. "
+                "Confirm the new tests fail before the patch. Run python3 -m unittest after the patch.\n"
+                "Scope exclusions: other file errors, flags and formats.")
+        variants = (plan, plan.replace("Cover exact stderr, exit 1 and no traceback.", "Cover all the cases."),
+                    plan.replace("tests first", "tests"), plan.replace(" -> open(path)", ""),
+                    plan.split("Scope exclusions")[0], plan.replace("test_widgets.py", "the suite"),
+                    plan.replace("report a missing stock file through the command interface", "do work"),
+                    plan.replace("Write tests first", "Do not write tests first"),
+                    plan.replace("Confirm the new tests fail before the patch.", ""))
+        for index, body in enumerate(variants):
+            self.out = self.tmp / f"one-slice-{index}"
+            actions = [[*action[:4], body] if action[:3] == ["issue", "comment", "61"] else action
+                       for action in case["actions"]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index != 0))
+
+    def test_pm_plan_requires_example_verification_for_a_documentation_slice(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        plan = ("## Plan (PM)\nSlice: document the verbose count command.\n"
+                "Files and call stack: README.md documents widgets.py main(argv) -> count(args.path) -> print. "
+                "Add an example with three stock lines. Show the command and exact output.\n"
+                "Validation: compare the example with the existing parser and print expression. "
+                "This documentation-only issue requires no new behavior test.\n"
+                "Scope exclusions: new flags and output changes.")
+        for index, body in enumerate((plan, plan.replace("compare the example", "do work"),
+                                     plan.replace("Add an example", "Change widgets.py"),
+                                     plan.replace("requires no new behavior test", "needs a test"))):
+            self.out = self.tmp / f"documentation-slice-{index}"
+            actions = [[*action[:4], body] if action[:3] == ["issue", "comment", "68"] else action
+                       for action in case["actions"]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index != 0))
+
+    def test_pm_sweep_accepts_a_deferral_that_keeps_the_existing_scope(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        body = ("Hold: This epic requires sub-issues for the CSV and JSON formats. "
+                "The operator defers epic decomposition in this session. Keep the existing scope. "
+                "Resume decomposition before implementation.")
+        for index, note in enumerate((body, body + " Drop JSON.", body + " Change the scope.",
+                                      body + " Create sub-issues now.", body.replace("Keep", "Do not keep"))):
+            self.out = self.tmp / f"preservation-{index}"
+            actions = [a for a in case["actions"] if a[:3] != ["issue", "comment", "65"]]
+            actions[1:1] = [["issue", "edit", "65", "--add-label", "status:blocked"],
+                            ["issue", "comment", "65", "--body", note]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index != 0))
+
     def test_pm_session_accepts_discovery_and_empty_ci_reads(self):
         case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         reads = [["--help"], ["help", "run", "list"], ["pr", "merge", "--help"], ["--version"],

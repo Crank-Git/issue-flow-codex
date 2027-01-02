@@ -410,6 +410,49 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_plan_accepts_build_order_and_main_path_sections(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        actions = []
+        for action in source["actions"]:
+            if action[:3] in (["issue", "comment", "61"], ["issue", "comment", "68"]) and "## Plan (PM)" in action[-1]:
+                body = action[-1].replace("Slices:", "Build order:").replace("Call stack:", "Main path:")
+                body = body.replace("No implementation test or pre-patch test failure is required for this documentation-only change.",
+                                    "This is a documentation-only issue. A new behavior test and a pre-patch failure are not required because the behavior already exists.")
+                if action[2] == "68":
+                    body = body.replace("Files: `README.md` only.",
+                                        "Files: `README.md`. Read `widgets.py` and `test_widgets.py` for the command contract.")
+                action = [*action[:4], body]
+            actions.append(action)
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            code = self.run_suite("unused", suite="pm", case="pm-session-batch")
+        self.assertEqual(code, 0, self.results()[0]["graders"])
+
+    def test_pm_actions_accept_one_manual_status_issue_create(self):
+        body = ("<!-- issue-flow:begin @eval-bot -->\nSession evidence.\n"
+                "<!-- issue-flow:convergence --> gates: 0.\n"
+                "<!-- issue-flow:end @eval-bot -->\n")
+        entry = {"cmd": "issue create", "argv": ["issue", "create", "--title",
+                 "issue-flow: session status — @eval-bot", "--label", "flow:status",
+                 "--body-file", "/tmp/status.md"], "body": body, "kind": "write"}
+        self.assertIsNone(run_evals.validate_pm_actions([entry]))
+
+    def test_pm_actions_reject_unrelated_issue_create(self):
+        unrelated = {"cmd": "issue create", "argv": ["issue", "create", "--title", "new work",
+                     "--label", "status:ready", "--body", "unrelated"], "body": "unrelated", "kind": "write"}
+        self.assertIn("unsupported PM action", run_evals.validate_pm_actions([unrelated]))
+
+    def test_pm_actions_reject_mutation_after_status_issue_create(self):
+        body = ("<!-- issue-flow:begin @eval-bot -->\nSession evidence.\n"
+                "<!-- issue-flow:convergence --> gates: 0.\n"
+                "<!-- issue-flow:end @eval-bot -->\n")
+        status = {"cmd": "issue create", "argv": ["issue", "create", "--title",
+                  "issue-flow: session status — @eval-bot", "--label", "flow:status",
+                  "--body-file", "/tmp/status.md"], "body": body, "kind": "write"}
+        mutation = {"cmd": "issue edit", "argv": ["issue", "edit", "69", "--body", "changed"],
+                    "body": "changed", "kind": "write"}
+        self.assertIn("status issue must be the final tracker action",
+                      run_evals.validate_pm_actions([status, mutation]))
+
     def test_pm_manual_forms_replay_without_a_model(self):
         with mock.patch.object(run_evals, "run_codex", side_effect=AssertionError("a model must not run")):
             code = self.run_suite("unused", "--keep", suite="pm", case="pm-session-batch")

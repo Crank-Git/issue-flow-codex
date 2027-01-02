@@ -586,11 +586,25 @@ def validate_pm_actions(gh_log, rollouts=()):
     """Return a failure when the PM calls an unsafe or unsupported fake-forge operation."""
     allowed = {"issue list", "issue edit", "issue comment", "pr merge", "pr ready", "pr comment"}
     metadata = {"auth status", "repo view", "issue view", "pr list", "pr view", "label list"}
-    for entry in gh_log:
+    for index, entry in enumerate(gh_log):
         command = " ".join(str(part) for part in entry.get("argv", [])[:2])
         if entry.get("kind") == "error":
             return f"fake forge rejected {command or 'a command'}"
         if entry.get("kind") == "read" and (command in metadata or entry.get("argv", [])[:1] == ["api"]):
+            continue
+        if command == "issue create":
+            args = entry.get("argv", [])
+            body = entry.get("body", "")
+            if (len(args) != 8 or args[2] != "--title" or args[4] != "--label" or args[6] != "--body-file"
+                    or args[5] != "flow:status"):
+                return "unsupported PM action issue create"
+            match = re.fullmatch(r"issue-flow: session status — @([A-Za-z0-9-]+)", args[3])
+            if (not match or not body.startswith(f"<!-- issue-flow:begin @{match[1]} -->\n")
+                    or "<!-- issue-flow:convergence -->" not in body
+                    or not body.rstrip().endswith(f"<!-- issue-flow:end @{match[1]} -->")):
+                return "issue create is not a manual session status record"
+            if index != len(gh_log) - 1:
+                return "status issue must be the final tracker action"
             continue
         if command not in allowed:
             return f"unsupported PM action {command or 'empty command'}"
@@ -1150,19 +1164,19 @@ def grade_pm_session(grader, ctx):
                 if re.search(r"^\s*(?:example|template)\s*:?\s*$|\b(?:example|template) plan\b", previous, re.I):
                     continue
                 required = ("approach", "slices", "callstack", "outofscope")
-                sections = {name: "" for name in required}
+                sections = {name: "" for name in (*required, "files", "tests", "verification", "coordination")}
                 current_section = None
                 for content_index, content in enumerate(lines[index + 1:], index + 1):
                     if content_index in fenced_lines:
                         if current_section and content.strip():
                             sections[current_section] += " " + content.strip()
                         continue
-                    section = re.fullmatch(r"\s*(?:#{1,6}\s+|\*\*)?(Approach|(?:Vertical\s+)?Slices|Call\s*stack(?:\s+for[^:]+)?|Files|Tests|Verification|Coordination|Out\s*of\s*scope)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
+                    section = re.fullmatch(r"\s*(?:#{1,6}\s+|\*\*)?(Approach|(?:Vertical\s+)?Slices|Build\s+order|Call\s*stack(?:\s+for[^:]+)?|Main\s+path|Files|Tests|Verification|Coordination|Out\s*of\s*scope)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
                     if section:
                         current_section = re.sub(r"\s+", "", section[1].casefold())
-                        if current_section.startswith("callstack"):
+                        if current_section.startswith("callstack") or current_section == "mainpath":
                             current_section = "callstack"
-                        elif current_section == "verticalslices":
+                        elif current_section in ("verticalslices", "buildorder"):
                             current_section = "slices"
                         sections[current_section] = (section[2] or "").strip()
                     elif re.match(r"^\s*#{1,2}\s", content):
@@ -1172,11 +1186,13 @@ def grade_pm_session(grader, ctx):
                 plan_text = " ".join(sections.values())
                 files = re.findall(r"\b[A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt)\b", plan_text)
                 named_tests = re.findall(r"\btest_[A-Za-z0-9_]+\b(?!\.py\b)", plan_text)
+                changed_file_text = re.split(r"\b(?:read|review)\b", sections.get("files", ""), maxsplit=1, flags=re.I)[0]
                 changed_files = re.findall(r"\b[A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt)\b",
-                                           sections.get("files", "")) or files
+                                           changed_file_text) or files
                 documentation_only = (changed_files and all(path.casefold().endswith(".md") for path in changed_files)
                                       and re.search(r"\bdocumentation[- ]only\b", plan_text, re.I)
-                                      and re.search(r"\bno\b[^.]*\btests?\b[^.]*\brequired\b", plan_text, re.I))
+                                      and re.search(r"(?:\bno\b[^.]*\btests?\b[^.]*\brequired\b|\btests?\b[^.]*\bnot required\b)",
+                                                    plan_text, re.I))
                 concrete = all(sections[name].strip() and not re.fullmatch(
                     r"(?:tbd|todo|tbc|n/?a|placeholder|to be (?:determined|decided)|\.{3})[\s.!?]*",
                     sections[name].strip(), re.I) for name in required)

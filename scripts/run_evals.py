@@ -1436,15 +1436,25 @@ def grade_pm_session(grader, ctx):
                 numbered_test = re.search(
                     r"(?im)^\s*1[.)]\s+(?:write|add) (?:a )?failing tests? in `?(?:[\w./-]+/)?test_\w+\.py`? "
                     r"for ([^.!?\n]+)", plan_text)
-                if numbered_test:
+                bullet_test = re.search(
+                    r"(?im)^[-*] (?:write|add) (?:a )?failing tests? first(?: for |\.\s+)"
+                    r"([^\n]+(?:\n[-*] (?:test|assert|confirm) [^\n]+)*)", plan_text)
+                description = numbered_test or bullet_test
+                if description:
                     # Tie the scenario to the issue or its external answer. A generic test promise is insufficient.
                     term_pattern = r"--[\w-]+|\b[a-z]{4,}\b"
-                    terms = set(re.findall(term_pattern, numbered_test[1].casefold()))
+                    terms = set(re.findall(term_pattern, description[1].casefold()))
                     terms -= {"test", "tests", "acceptance", "criteria", "case", "cases", "file", "files",
                               "that", "with", "this", "from", "code", "widgets"}
                     matching = terms.intersection(re.findall(term_pattern, requirements.casefold()))
-                    test_scenario = test_scenario or len(matching) >= 2 or any(
-                        term.startswith("--") for term in matching)
+                    concrete = len(matching) >= 2 or any(term.startswith("--") for term in matching)
+                    if bullet_test and not numbered_test:
+                        concrete = (re.search(r"\btest_\w+\.py\b", plan_text)
+                                    and (concrete or re.search(r"`[^`\n]+`", description[1]))
+                                    and re.search(r"\bunittest\b.*\bafter implementation\b",
+                                                  plan_text[description.end():], re.I | re.S))
+                        test_order = test_order or concrete
+                    test_scenario = test_scenario or concrete
                 before_implementation = re.search(
                     r"(?im)^1[.)]\s+(?:write|add) (?:a )?(?:CLI )?(?:regression )?tests? in "
                     r"`?(?:[\w./-]+/)?test_\w+\.py`? before implementation\.\s*"
@@ -1456,8 +1466,10 @@ def grade_pm_session(grader, ctx):
                             r"`[^`\n]+`|\b(?:empty|missing|absent|invalid) (?:file|path|input)\b", scenario, re.I))
                 example_order = (documentation_only and re.search(
                     r"\b(?:add an example|show a [^\n]*file)\b.*\bshow\b.*\boutput\b.*"
-                    r"\bvalidation:\s*(?:(?:a future worker )?verifies|compare|check) the example\b",
-                    plan_text, re.I | re.S))
+                    r"\bvalidation:\s*(?:(?:a future worker )?verifies|compare|check) the example\b|"
+                    r"^[-*] show a [^\n]*file\b.*^[-*] show `[^`\n]+` and `[^`\n]+`.*"
+                    r"^[-*] (?:verify|check|compare) the example against\b",
+                    plan_text, re.I | re.S | re.M))
                 plan_has_target = re.search(
                     r"`[^`\n]+`|\b[A-Za-z_]\w*\([^()\n]*\)|\b[\w.-]+\.(?:py|md|json|toml|ya?ml|txt)\b",
                     plan_text)

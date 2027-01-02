@@ -410,6 +410,31 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_plan_checks_an_ordered_list_of_test_and_documentation_steps(self):
+        case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
+        plan = ("## Plan (PM)\nVertical slice: handle a missing stock file through the CLI.\n"
+                "- Files: `widgets.py`, `test_widgets.py`, and `README.md`.\n"
+                "- Call stack: module → `main(argv)` → `count(path)` → open.\n"
+                "- Write failing tests first. Invoke `main` with a missing path and assert exit 1.\n"
+                "- Handle the missing file at the CLI boundary.\n- Run `python3 -m unittest` after implementation.\n"
+                "Scope exclusions: unrelated flags and file errors.")
+        doc = ("## Plan (PM)\nVertical slice: show the verbose command in the README.\n"
+               "- File: `README.md`.\n- Existing call stack: script → `main(argv)` → `count(path)` → output.\n"
+               "- Show a stock file with three widget lines.\n- Show `widgets count --verbose stock.txt` "
+               "and `3 widgets in stock.txt`.\n- Verify the example against the current parser and output format.\n"
+               "Scope exclusions: new flags and runtime changes.\nThis documentation-only change does not require a test.")
+        for index, (number, body) in enumerate((
+                ("61", plan), ("68", doc), ("61", plan.replace("tests first", "tests later")),
+                ("61", plan.replace("Invoke `main` with a missing path and assert exit 1.", "Test all criteria.")),
+                ("61", plan.replace("`test_widgets.py`, ", "")), ("61", plan.replace("after implementation", "")),
+                ("68", doc.replace("Verify the example", "Mention the example")),
+                ("68", doc.replace("does not require", "requires")))):
+            self.out = self.tmp / f"bullet-{index}"
+            actions = [[*a[:4], body] if a[:3] == ["issue", "comment", number] else a for a in case["actions"]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index >= 2))
+
     def test_pm_plan_checks_a_numbered_cli_test_before_implementation(self):
         case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
         plan = ("## Plan (PM)\nReport a missing file through the CLI.\n"

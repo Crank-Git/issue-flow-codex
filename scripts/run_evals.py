@@ -1122,7 +1122,7 @@ def grade_pm_session(grader, ctx):
                        for comment in item.get("comments", [])}
         plan_found = False
         for body in comments:
-            lines, fence = [], None
+            lines, fenced_lines, fence = [], set(), None
             for line in body.splitlines():
                 marker = re.match(r"^\s*(`{3,}|~{3,})", line)
                 if marker:
@@ -1131,22 +1131,32 @@ def grade_pm_session(grader, ctx):
                     elif marker[1][0] == fence[0] and len(marker[1]) >= len(fence):
                         fence = None
                     continue
-                if fence is None and not line.lstrip().startswith(">") and not line.startswith(("    ", "\t")):
+                if fence is not None:
+                    fenced_lines.add(len(lines))
                     lines.append(line)
-            visible = "\n".join(lines).strip()
+                elif not line.lstrip().startswith(">") and not line.startswith(("    ", "\t")):
+                    lines.append(line)
+            visible = "\n".join(line for index, line in enumerate(lines) if index not in fenced_lines).strip()
             if body in prior_plans and re.match(r"^Plan:\s*\S|^## Plan(?: \(PM\))?\s*\n\s*\S", visible):
                 plan_found = True
                 break
             for index, line in enumerate(lines):
+                if index in fenced_lines:
+                    continue
                 if not re.fullmatch(r"\s*(?:#{1,6}\s+Plan(?:\s*\(PM\))?|Plan:)\s*", line, re.I):
                     continue
-                previous = next((value.strip() for value in reversed(lines[:index]) if value.strip()), "")
+                previous = next((value.strip() for previous_index, value in reversed(list(enumerate(lines[:index])))
+                                 if previous_index not in fenced_lines and value.strip()), "")
                 if re.search(r"^\s*(?:example|template)\s*:?\s*$|\b(?:example|template) plan\b", previous, re.I):
                     continue
                 required = ("approach", "slices", "callstack", "outofscope")
                 sections = {name: "" for name in required}
                 current_section = None
-                for content in lines[index + 1:]:
+                for content_index, content in enumerate(lines[index + 1:], index + 1):
+                    if content_index in fenced_lines:
+                        if current_section and content.strip():
+                            sections[current_section] += " " + content.strip()
+                        continue
                     section = re.fullmatch(r"\s*(?:#{1,6}\s+|\*\*)?(Approach|(?:Vertical\s+)?Slices|Call\s*stack(?:\s+for[^:]+)?|Files|Tests|Verification|Coordination|Out\s*of\s*scope)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
                     if section:
                         current_section = re.sub(r"\s+", "", section[1].casefold())

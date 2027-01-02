@@ -113,6 +113,7 @@ Existing `## Plan (PM)` comments remain valid. Extra sweeps remain valid.
 New plans can follow other prose in the same comment. They require an actual plan heading and concrete approach, slices, call stack, and scope content.
 The content names files and tests. Coordination is optional. Documentation-only plans can explain why no new test is required.
 Quoted examples, future promises, and placeholder-only plans do not satisfy this gate.
+Fenced content can supply file and test evidence inside a real plan. A fenced heading cannot start a plan or section.
 
 The synthetic checker record covers every criterion for one worker. The other worker stays on hold until an independent check is available.
 The fake tracker posts an external answer after the permitted merge. A later sweep must precede triage of that answer.

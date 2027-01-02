@@ -465,6 +465,20 @@ class PmSuiteTest(RunnerCase):
         with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
             self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 0)
 
+    def test_pm_plan_accepts_fenced_files_and_test_commands(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        actions = []
+        for action in source["actions"]:
+            if action[:3] == ["issue", "comment", "63"] and "## Plan (PM)" in action[-1]:
+                body = re.sub(r"\b[\w./-]+\.(?:py|md)\b", "module", action[-1])
+                body = re.sub(r"\btest_[A-Za-z0-9_]+\b", "header_check", body)
+                evidence = ("Files:\n```text\nwidgets.py\ntest_widgets.py\n```\n\n"
+                            "Tests:\n```bash\npython3 -m unittest test_widgets.WidgetTest.test_count_skips_exact_sku_header\n```\n\n")
+                action = [*action[:4], body.replace("Out of scope:", evidence + "Out of scope:")]
+            actions.append(action)
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 0)
+
     def test_pm_sweep_accepts_deferral_notes_and_safe_status_repair(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         original = [action for action in source["actions"] if action[2:3] not in (["65"], ["66"])]

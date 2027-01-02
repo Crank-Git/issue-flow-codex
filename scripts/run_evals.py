@@ -1273,9 +1273,9 @@ def grade_pm_session(grader, ctx):
                 source_files = [path for path in changed_files
                                 if path.casefold().endswith((".py", ".js", ".ts", ".go", ".rs", ".java", ".c", ".h"))]
                 source_change_action = any(
-                    re.search(r"\b[A-Za-z0-9_./-]+\.(?:py|js|ts|go|rs|java|c|h)\b", line, re.I)
-                    and re.search(r"\b(?:add|change|edit|update|modify|remove|delete|write|create|implement|replace|refactor)\w*\b",
-                                  line, re.I)
+                    re.search(
+                        r"\b(?:add|change|edit|update|modify|remove|delete|write|create|implement|replace|refactor)\w*\b"
+                        r"[^.!?\n]*\b[A-Za-z0-9_./-]+\.(?:py|js|ts|go|rs|java|c|h)\b", line, re.I)
                     and not re.search(r"^\s*(?:no|not|never|avoid|preserve|keep|out of scope)\b|"
                                       r"\b(?:out of scope|outside (?:this )?change|not included)\b", line, re.I)
                     for line in plan_lines)

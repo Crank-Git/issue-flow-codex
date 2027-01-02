@@ -1208,7 +1208,7 @@ def grade_pm_session(grader, ctx):
                         if current_section and content.strip():
                             sections[current_section] += " " + content.strip()
                         continue
-                    section = re.fullmatch(r"\s*(?:#{1,6}\s+|\*\*)?(Approach\s+and\s+files|Approach|(?:Vertical\s+)?Slices|Build\s+order|Call\s*stack(?:\s+for[^:]+)?|Main\s+path(?:\s+for[^:]+)?|Tests\s+first|Files|Tests|Verification(?:\s+for[^:]+)?|Coordination|Out\s*of\s*scope)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
+                    section = re.fullmatch(r"\s*(?:#{1,6}\s+|\*\*)?(Approach\s+and\s+files|Approach|(?:Vertical\s+)?Slices|Build\s+order|Call\s*stack(?:\s+[^:]+)?|Main\s+path(?:\s+for[^:]+)?|Tests\s+first|Files|Tests|Verification(?:\s+for[^:]+)?|Coordination|Out\s*of\s*scope)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
                     if section:
                         current_section = re.sub(r"\s+", "", section[1].casefold())
                         if current_section.startswith("callstack") or current_section.startswith("mainpath"):
@@ -1240,6 +1240,7 @@ def grade_pm_session(grader, ctx):
                 documentation_change = re.search(r"\b(?:documentation|document)\b", plan_text, re.I)
                 no_implementation_test = re.search(
                     r"(?:\b(?:does not|do not|doesn't|don't) require\b[^.]*\b(?:implementation\s+)?tests?\b|"
+                    r"\b(?:needs?|requires?)\s+no\b[^.]*\btests?\b|"
                     r"\bno\b[^.]*\btests?\b[^.]*\brequired\b|\btests?\b[^.]*\bnot required\b)",
                     plan_text, re.I)
                 source_files = [path for path in changed_files

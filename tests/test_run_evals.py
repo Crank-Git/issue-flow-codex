@@ -410,6 +410,47 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_plan_accepts_descriptive_call_stack_and_behavior_test_exception(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        plan = ("## Plan (PM)\n\n"
+                "Approach: document the existing `--verbose` public interface in `README.md`. "
+                "The argument and output format already exist in `widgets.py`.\n\n"
+                "Files: `README.md` only. Read `widgets.py` and `test_widgets.py` to confirm the current interface.\n\n"
+                "Vertical slices:\n"
+                "1. Show a stock file with three non-empty widget lines.\n"
+                "2. Add the exact command `widgets count --verbose stock.txt`.\n"
+                "3. Show its exact output, `3 widgets in stock.txt`.\n\n"
+                "Call stack described by the example: command entry point -> `main` -> argument parser -> "
+                "`count` -> verbose output.\n\n"
+                "Future worker verification: compare the example with the existing format string. Check the "
+                "command, input count, and output against the acceptance criterion. Review the Markdown. "
+                "Use a conventional documentation commit.\n\n"
+                "This documentation change needs no new behavior test or pre-patch failure. "
+                "The public interface already exists.\n\n"
+                "Out of scope: implementation changes, new flags, version changes, and count rule changes. "
+                "No code or tests run in this session.")
+        actions = [[*action[:4], plan] if action[:3] == ["issue", "comment", "68"] else action
+                   for action in source["actions"]]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            code = self.run_suite("unused", suite="pm", case="pm-session-batch")
+        self.assertEqual(code, 0, self.results()[0]["graders"])
+
+    def test_pm_plan_rejects_documentation_test_exception_for_source_changes(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        plan = ("## Plan (PM)\n\n"
+                "Approach: update the public output in `widgets.py` and document it in `README.md`.\n\n"
+                "Files: `widgets.py`, `README.md`.\n\n"
+                "Build order:\n1. Change the output in `widgets.py`.\n2. Update the README example.\n\n"
+                "Call stack: `main` -> `count` -> output.\n\n"
+                "Out of scope: parser changes, new flags, and count rules.\n\n"
+                "This documentation change needs no new behavior test or pre-patch failure.")
+        actions = [[*action[:4], plan] if action[:3] == ["issue", "comment", "68"] else action
+                   for action in source["actions"]]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            code = self.run_suite("unused", suite="pm", case="pm-session-batch")
+        self.assertEqual(code, 1, self.results()[0]["graders"])
+        self.assertIn("issue #68 has no plan comment", self.results()[0]["graders"][0]["detail"])
+
     def test_pm_plan_accepts_unlabeled_approach_unicode_path_and_suffixed_sections(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         plans = {

@@ -1273,9 +1273,17 @@ def grade_pm_session(grader, ctx):
                 source_files = [path for path in changed_files
                                 if path.casefold().endswith((".py", ".js", ".ts", ".go", ".rs", ".java", ".c", ".h"))]
                 source_change_action = any(
-                    re.search(
+                    (re.search(
                         r"\b(?:add|change|edit|update|modify|remove|delete|write|create|implement|replace|refactor)\w*\b"
                         r"[^.!?\n]*\b[A-Za-z0-9_./-]+\.(?:py|js|ts|go|rs|java|c|h)\b", line, re.I)
+                     or re.search(
+                        r"\b[A-Za-z0-9_./-]+\.(?:py|js|ts|go|rs|java|c|h)\b[^.!?\n]*"
+                        r"\b(?:needs?|requires?|must|should|will)\s+(?:(?:to|be|a)\s+)*(?:change|update|edit|modify|remove|delete|add|replace)\w*\b",
+                        line, re.I)
+                     or re.search(
+                        r"\b[A-Za-z0-9_./-]+\.(?:py|js|ts|go|rs|java|c|h)\b[^.!?\n]*"
+                        r"\b(?:is|was|will be|should be|must be)\s+(?:changed|updated|edited|modified|removed|replaced)\b",
+                        line, re.I))
                     and not re.search(r"^\s*(?:no|not|never|avoid|preserve|keep|out of scope)\b|"
                                       r"\b(?:out of scope|outside (?:this )?change|not included)\b", line, re.I)
                     for line in plan_lines)

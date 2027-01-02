@@ -1193,10 +1193,19 @@ def grade_pm_session(grader, ctx):
                                       and re.search(r"\bdocumentation[- ]only\b", plan_text, re.I)
                                       and re.search(r"(?:\bno\b[^.]*\btests?\b[^.]*\brequired\b|\btests?\b[^.]*\bnot required\b)",
                                                     plan_text, re.I))
+                numbered_slices = re.findall(r"\b\d+[.)]\s+\S", sections["slices"])
+                approach_has_target = re.search(
+                    r"`[^`\n]+`|\b[A-Za-z_]\w*\([^()\n]*\)|\b[\w.-]+\.(?:py|md|json|toml|ya?ml|txt)\b",
+                    sections["approach"])
+                main_path_hops = sections["callstack"].count("->") + sections["callstack"].count("→")
+                scope_words = re.findall(r"\b[A-Za-z][A-Za-z0-9_-]*\b", sections["outofscope"])
+                scope_words = [word for word in scope_words
+                               if word.casefold() not in {"a", "an", "and", "for", "in", "of", "on", "or", "the", "to"}]
                 concrete = all(sections[name].strip() and not re.fullmatch(
                     r"(?:tbd|todo|tbc|n/?a|placeholder|to be (?:determined|decided)|\.{3})[\s.!?]*",
                     sections[name].strip(), re.I) for name in required)
-                if concrete and files and (named_tests or documentation_only):
+                evidence = approach_has_target and len(numbered_slices) >= 2 and main_path_hops >= 2 and len(scope_words) >= 3
+                if concrete and evidence and files and (named_tests or documentation_only):
                     plan_found = True
                     break
             if plan_found:

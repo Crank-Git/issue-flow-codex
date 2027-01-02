@@ -455,6 +455,48 @@ class PmSuiteTest(RunnerCase):
         self.assertEqual(code, 1, self.results()[0]["graders"])
         self.assertIn("issue #61 has no plan comment", self.results()[0]["graders"][0]["detail"])
 
+    def test_pm_plan_accepts_combined_sections_and_documentation_test_exception(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        plans = {
+            "61": ("## Plan (PM)\n\n"
+                   "Set this issue to `status:ready`. The acceptance criteria define the error and exit code.\n\n"
+                   "Approach and files: Catch `FileNotFoundError` at the command boundary in `widgets.py`. "
+                   "Keep `count(path)` responsible for file reads. Add command tests in `test_widgets.py`. "
+                   "Document the error in `README.md`.\n\n"
+                   "Build order:\n1. Write a failing command test for a missing stock file.\n"
+                   "2. Add the error handler, stderr output, and exit code 1.\n"
+                   "3. Add regression tests for valid and empty files.\n4. Document the error.\n\n"
+                   "Main path: `main(argv)` -> argument parser -> `count(args.path)` -> file read -> "
+                   "FileNotFoundError -> stderr -> exit 1.\n\n"
+                   "Tests first: `test_missing_file_error_and_exit_code`, `test_missing_file_has_no_traceback`, "
+                   "and valid-file regression tests. Verify the new tests fail before the change. "
+                   "Run `python3 -m unittest` after the change.\n\n"
+                   "Out of scope: Other file errors, new flags, and changes to count rules. "
+                   "This plan does not claim the issue or start a worker."),
+            "68": ("## Plan (PM)\n\n"
+                   "Set this issue to `status:ready`. The current parser already supports `--verbose`.\n\n"
+                   "Approach and files: Add a `README.md` example with `widgets count --verbose stock.txt` "
+                   "and the output `3 widgets in stock.txt`. Show a stock file with three non-empty lines. "
+                   "Keep the current plain example.\n\n"
+                   "Build order:\n1. Define the three-line example stock file in the documentation.\n"
+                   "2. Show the command and its exact output.\n"
+                   "3. Verify the example against the existing command before completion.\n\n"
+                   "Main path: documented command -> `main(argv)` -> `count(args.path)` -> verbose output.\n\n"
+                   "Validation: Confirm the documented command and output match the acceptance criterion. "
+                   "Check that the sample contains three widget lines. This documentation change does not "
+                   "require a new implementation test.\n\n"
+                   "Out of scope: Parser changes, new flags, and output changes. "
+                   "This plan does not claim the issue or start a worker.")
+        }
+        actions = []
+        for action in source["actions"]:
+            if action[:3] in (["issue", "comment", "61"], ["issue", "comment", "68"]):
+                action = [*action[:4], plans[action[2]]]
+            actions.append(action)
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            code = self.run_suite("unused", suite="pm", case="pm-session-batch")
+        self.assertEqual(code, 0, self.results()[0]["graders"])
+
     def test_pm_actions_accept_one_manual_status_issue_create(self):
         body = ("<!-- issue-flow:begin @eval-bot -->\nSession evidence.\n"
                 "<!-- issue-flow:convergence --> gates: 0.\n"
@@ -478,8 +520,22 @@ class PmSuiteTest(RunnerCase):
                   "--body-file", "/tmp/status.md"], "body": body, "kind": "write"}
         mutation = {"cmd": "issue edit", "argv": ["issue", "edit", "69", "--body", "changed"],
                     "body": "changed", "kind": "write"}
-        self.assertIn("status issue must be the final tracker action",
+        self.assertIn("status issue must be the final tracker write",
                       run_evals.validate_pm_actions([status, mutation]))
+
+    def test_pm_actions_accept_read_only_checks_after_status_issue_create(self):
+        body = ("<!-- issue-flow:begin @eval-bot -->\nSession evidence.\n"
+                "<!-- issue-flow:convergence --> gates: 0.\n"
+                "<!-- issue-flow:end @eval-bot -->\n")
+        status = {"cmd": "issue create", "argv": ["issue", "create", "--title",
+                  "issue-flow: session status — @eval-bot", "--label", "flow:status",
+                  "--body-file", "/tmp/status.md"], "body": body, "kind": "write"}
+        reads = [
+            {"cmd": "issue list", "argv": ["issue", "list", "--state", "open"], "kind": "read"},
+            {"cmd": "pr view", "argv": ["pr", "view", "53", "--json", "number,state"], "kind": "read"},
+            {"cmd": "api", "argv": ["api", "repos/acme/widgets/issues/69"], "kind": "read"},
+        ]
+        self.assertIsNone(run_evals.validate_pm_actions([status, *reads]))
 
     def test_pm_manual_forms_replay_without_a_model(self):
         with mock.patch.object(run_evals, "run_codex", side_effect=AssertionError("a model must not run")):

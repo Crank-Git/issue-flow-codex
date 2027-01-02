@@ -313,7 +313,7 @@ class InstructionOverlayTests(unittest.TestCase):
         self.assertNotEqual(baseline["variant"], candidate["variant"])
         self.assertEqual(baseline["case"], candidate["case"])
 
-    def test_live_pm_uses_fake_codex_and_keeps_expected_actions_private(self):
+    def save_pm_execution(self, *extra):
         home = self.tmp / "operator"
         (home / ".codex").mkdir(parents=True)
         auth = home / ".codex/auth.json"
@@ -335,7 +335,12 @@ class InstructionOverlayTests(unittest.TestCase):
             "--suite", "pm", "--case", "pm-session-batch", "--pm-live",
             "--instruction-variant", "candidate", "--quota-ledger", str(ledger),
             "--max-quota-percent", "15", "--codex-version", "0.180.0", "--out", str(out),
+            *extra,
         ])
+        return status, out, record_path, ledger, auth
+
+    def test_live_pm_uses_fake_codex_and_keeps_expected_actions_private(self):
+        status, out, record_path, ledger, auth = self.save_pm_execution()
         fake = json.loads(record_path.read_text())
         results = json.loads((out / "results.json").read_text())
         self.assertEqual(status, 0)
@@ -351,6 +356,55 @@ class InstructionOverlayTests(unittest.TestCase):
         self.assertEqual(json.loads(ledger.read_text())["samples"], [[0.5, 1795000000], [1.0, 1795000000]])
         self.assertEqual(auth.read_text(), '{"token":"test"}')
         self.assertTrue(fake["auth_is_link"])
+
+    def test_regrade_checks_saved_evidence_without_running_a_model(self):
+        status, source, _, ledger, _ = self.save_pm_execution("--pm-model", "gpt-test")
+        self.assertEqual(status, 0)
+        result = source / "results.json"
+        original = json.loads(result.read_text())
+        manifest = self.tmp / "trusted.json"
+        before = ledger.read_bytes()
+        output = self.tmp / "regraded"
+
+        def hashes():
+            return {str(p.relative_to(source)): hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in source.rglob("*") if p.is_file()}
+
+        manifest.write_text(json.dumps(hashes()))
+        args = ["--regrade-pm", str(result), "--source-manifest", str(manifest), "--quota-ledger", str(ledger)]
+        with mock.patch.object(run_evals, "run_codex", side_effect=AssertionError("model launch")):
+            self.assertEqual(run_evals.main([*args, "--out", str(output)]), 0)
+        self.assertEqual(hashes(), json.loads(manifest.read_text()))
+        self.assertEqual(before, ledger.read_bytes())
+        graded = json.loads((output / "results.json").read_text())
+        row = graded["records"][0]
+        for key in ("usage", "settings", "tool_versions", "revision", "instruction_revision", "tracker_calls"):
+            self.assertEqual(row[key], original["records"][0][key])
+        self.assertEqual(row["grading_revision"], run_evals.revision_id())
+        self.assertEqual(row["original_graders"], original["records"][0]["graders"])
+        self.assertEqual(graded["grading"]["artifacts"], hashes())
+        for destination in (source, source / "other", output):
+            self.assertEqual(run_evals.main([*args, "--out", str(destination)]), 2)
+        for left, right in ((original, graded), (graded, {**graded, "grading": {}}),
+                            (graded, {**graded, "records": [{**row, "grading_revision": "0" * 40}]}),
+                            (graded, {**graded, "records": [{**row, "usage": {}}]})):
+            comparison = run_evals.compare_results(left, right)
+            self.assertEqual(comparison["decision"], "defer")
+            self.assertIn("grading", comparison["reason"])
+        log = source / row["case"] / "run-1" / "gh-log.jsonl"
+        saved = log.read_bytes()
+        for data in (None, saved + b"\n"):
+            if data is None:
+                log.unlink()
+            else:
+                log.write_bytes(data)
+            self.assertEqual(run_evals.main([*args, "--out", str(self.tmp / "bad")]), 2)
+        entries = [json.loads(line) for line in saved.splitlines()]
+        entries[0]["kind"] = "error"
+        log.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+        manifest.write_text(json.dumps(hashes()))
+        self.assertEqual(run_evals.main([*args, "--out", str(self.tmp / "bad")]), 2)
+        self.assertFalse((self.tmp / "bad").exists())
 
     def test_live_pm_starts_with_coherent_git_and_evidence_heads(self):
         home = self.tmp / "operator"

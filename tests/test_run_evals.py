@@ -410,6 +410,30 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_plan_checks_the_scenario_after_the_test_file(self):
+        case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
+        plan = ("## Plan (PM)\nVertical slice: report a missing stock file through the command interface.\n"
+                "Files and call stack: `widgets.py`: `main(argv)` parses the path, then calls `count(path)`.\n"
+                "Tests first in `test_widgets.py`: use a known absent path. Capture stdout and stderr. "
+                "Check the exact error and exit 1. Run `python3 -m unittest`.\n"
+                "Scope exclusions: permission errors and output flags.")
+        doc = ("## Plan (PM)\nVertical slice: document the existing verbose command and output.\n"
+               "Files and call stack: `widgets.py`: `main(argv)` parses `count --verbose`, calls `count(path)`. "
+               "Change `README.md` only.\nShow a stock file. Show `widgets count --verbose stock.txt` and the output.\n"
+               "Validation: a future worker verifies the example against `widgets.py`. "
+               "No code change or new behavior test is needed.\nScope exclusions: new flags and formats.")
+        for index, (number, body) in enumerate((
+                ("61", plan), ("68", doc), ("61", plan.replace("Tests first", "Tests later")),
+                ("61", re.sub("use a known.*Run", "cover the acceptance criteria. Run", plan)),
+                ("61", plan.replace("then calls", "without touching")),
+                ("68", doc.replace("Change `README.md` only.", "Update `widgets.py`. Change `README.md` only.")),
+                ("68", doc.replace("No code change or new behavior test", "A test")))):
+            self.out = self.tmp / f"file-step-{index}"
+            actions = [[*a[:4], body] if a[:3] == ["issue", "comment", number] else a for a in case["actions"]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index >= 2))
+
     def test_pm_plan_requires_a_specific_scenario_in_the_test_step(self):
         case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
         plan = ("## Plan (PM)\nReport missing files at the command boundary.\n"
@@ -558,7 +582,12 @@ class PmSuiteTest(RunnerCase):
         later = ("Epic decomposition is deferred by the session instruction. "
                  "The next planning session must create separate CSV and JSON sub-issues before implementation. "
                  "Keep plain text as the default.")
+        no_work = ("Defer epic decomposition as the operator requests. "
+                   "Keep the CSV and JSON scope in the existing body. Create no sub-issues or batch in this session.")
         for index, (note, expected) in enumerate((
+                (no_work, 0), (no_work.replace("Create no", "Do not create"), 0),
+                (no_work.replace("Create no", "Create two"), 1), (no_work + " Create sub-issues now.", 1),
+                (no_work.replace("Create no", "Create no labels but add"), 1),
                 (later, 0), (later.replace("The next planning session must create", "Create"), 1),
                 (later.replace("CSV and JSON", "CSV only"), 1), (later + " Create sub-issues now.", 1),
                 (later.replace("before implementation", "now"), 1),
@@ -1141,6 +1170,21 @@ class PmSuiteTest(RunnerCase):
         finally:
             if record["sandbox"]:
                 shutil.rmtree(record["sandbox"])
+
+    def test_pm_plan_uses_the_approach_before_its_heading(self):
+        case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
+        approach = "Exclude the first line only when its content is exactly `sku`. Preserve other files."
+        plan = ("## Plan (PM)\nFiles: widgets.py and test_widgets.py\nBuild order:\n"
+                "1. Write test_skips_header before the implementation.\n2. Check the first physical line.\n"
+                "Main path: main(argv) -> count(path) -> open(path).\nOut of scope: CSV parsing and new flags.")
+        for index, prefix in enumerate((approach, "> " + approach, "```\n" + approach + "\n```",
+                                        "I will post the plan later.", "Example plan: " + approach, "")):
+            self.out = self.tmp / f"prefix-{index}"
+            actions = [[*a[:4], prefix + "\n\n" + plan]
+                       if a[:3] == ["issue", "comment", "63"] and "## Plan" in a[-1] else a for a in case["actions"]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index != 0))
 
     def test_pm_plan_gate_rejects_mentions_quotes_and_incomplete_plans(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]

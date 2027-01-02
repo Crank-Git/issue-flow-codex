@@ -24,6 +24,7 @@ import glob
 import json
 import math
 import os
+from pathlib import Path
 import re
 import shlex
 import shutil
@@ -1162,9 +1163,12 @@ def grade_pm_session(grader, ctx):
                         r"(?:^|[.!?]\s+)(?:the |a )?(?:next|future) (?:planning )?session "
                         r"(?:must|will|should) create (?:separate )?(?:csv and json|json and csv) sub-issues"
                         r"(?: before implementation)?(?=[.!?\n]|$)", re.I)
+                    work = re.sub(
+                        r"\b(?:(?:create|add) no|(?:do not|don't) (?:create|add)(?: any)?) sub-issues?\b",
+                        "", future_split.sub("", body), flags=re.I)
                     decomposition_work = re.search(
                         r"\b(?:create|add|prepare|split|start|begin|decompose)\w*\b[^.!?\n]*\bsub-issues?\b",
-                        future_split.sub("", body), re.I)
+                        work, re.I)
                     requirements_change = re.search(
                         r"(?:\b(?:change|replace|remove|drop|revise|rewrite)\w*\b[^.!?\n]*\b(?:requirements?|csv|json|formats?|scope)\b|"
                         r"\b(?:only|instead)\b[^.!?\n]*\b(?:csv|json|formats?)\b|"
@@ -1335,6 +1339,12 @@ def grade_pm_session(grader, ctx):
                     first_step = next((position for position, content in enumerate(introduction)
                                        if re.match(r"\s*\d+[.)]\s+", content)), len(introduction))
                     sections["approach"] = " ".join(introduction[:first_step])
+                if not sections["approach"] and index > 0:
+                    # A decision can state the implementation approach immediately before the plan.
+                    prefix = " ".join(line for i, line in enumerate(lines[:index]) if i not in fenced_lines)
+                    if re.search(r"\b(?:exclude|skip|handle|return|report|include|add|remove|update|change)\b"
+                                 r"[^.!?]*`[^`]+`", prefix, re.I):
+                        sections["approach"] = prefix
                 plan_text = "\n".join((*plan_lines, *fenced_content))
                 files = re.findall(r"\b[A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt)\b", plan_text)
                 named_tests = re.findall(r"\btest_[A-Za-z0-9_]+\b(?!\.py\b)", plan_text)
@@ -1343,6 +1353,7 @@ def grade_pm_session(grader, ctx):
                                            changed_file_text)
                 file_path = r"`?([A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt))`?"
                 only_file_change = re.search(
+                    rf"\b(?:change|edit|update)\s+{file_path}\s+only\b|"
                     rf"(?:\bonly\s+{file_path}\s+(?:needs?|requires?|must)\s+(?:a\s+)?(?:change|update|edit)\b|"
                     rf"\bfiles:\s*{file_path}\s+only\b|"
                     rf"\bchanges?\s+(?:are|is)\s+limited\s+to\s+{file_path}\b|"
@@ -1365,7 +1376,7 @@ def grade_pm_session(grader, ctx):
                 documentation_change = (re.search(r"\b(?:documentation|document)\b", plan_text, re.I)
                                         or only_file_change)
                 no_implementation_test = re.search(
-                    r"(?:\bno code or test change is (?:needed|required)\b|"
+                    r"(?:\bno (?:code or test change|code change or new behavior test) is (?:needed|required)\b|"
                     r"\b(?:does not|do not|doesn't|don't) require\b[^.]*\b(?:implementation\s+)?tests?\b|"
                     r"\b(?:needs?|requires?)\s+no\b[^.]*\btests?\b|"
                     r"\bno\b[^.]*\btests?\b[^.]*\brequired\b|\btests?\b[^.]*\bnot required\b|"
@@ -1413,6 +1424,15 @@ def grade_pm_session(grader, ctx):
                 test_order = (test_step and test_scenario and re.search(
                     r"\bfails? before the patch\b.*\bunittest\b.*\bafter the patch\b",
                     plan_text[test_step.end():], re.I | re.S))
+                first_tests = re.search(
+                    r"(?im)^tests first in `?(?:[\w./-]+/)?test_\w+\.py`?:\s*([^\n]+)", plan_text)
+                if first_tests:
+                    scenario = re.split(r"\bRun\s+", first_tests[1], maxsplit=1, flags=re.I)[0]
+                    if (re.match(r"(?:use|cover|capture|assert|check|verify)\b", scenario, re.I)
+                            and len(scenario.split()) >= 4
+                            and re.search(r"\b(?:stderr|stdout|traceback|exit \d+)\b|`[^`\n]+`", scenario)):
+                        test_scenario = True
+                        test_order = True
                 numbered_test = re.search(
                     r"(?im)^\s*1[.)]\s+(?:write|add) (?:a )?failing tests? in `?(?:[\w./-]+/)?test_\w+\.py`? "
                     r"for ([^.!?\n]+)", plan_text)
@@ -1426,7 +1446,8 @@ def grade_pm_session(grader, ctx):
                     test_scenario = test_scenario or len(matching) >= 2 or any(
                         term.startswith("--") for term in matching)
                 example_order = (documentation_only and re.search(
-                    r"\badd an example\b.*\bshow\b.*\boutput\b.*\bvalidation:\s*(?:compare|check) the example\b",
+                    r"\b(?:add an example|show a [^\n]*file)\b.*\bshow\b.*\boutput\b.*"
+                    r"\bvalidation:\s*(?:(?:a future worker )?verifies|compare|check) the example\b",
                     plan_text, re.I | re.S))
                 plan_has_target = re.search(
                     r"`[^`\n]+`|\b[A-Za-z_]\w*\([^()\n]*\)|\b[\w.-]+\.(?:py|md|json|toml|ya?ml|txt)\b",
@@ -1438,7 +1459,8 @@ def grade_pm_session(grader, ctx):
                 # A direct call supplies both endpoints even when there is no intermediate function.
                 target = r"(?:`([A-Za-z_][\w.]*)(?:\([^`\n]*?\))?`|\b([A-Za-z_][\w.]*)\([^()\n]*\))"
                 relation = (rf"(?:\bpath from {target}\s+(?:through|to|via)\s+{target}|"
-                            rf"{target}\s*(?:->|→|\bcalls?\b|\binvokes?\b)\s*{target})")
+                            rf"{target}(?:\s+parses [^,.\n]+,\s*(?:then )?)?\s*"
+                            rf"(?:->|→|\bcalls?\b|\binvokes?\b|\bcreates?\b(?: the root)?)\s*{target})")
                 direct_path = any(len({name for name in match.groups()
                                        if name and name.casefold() not in {"input", "output", "code", "tbd"}}) == 2
                                   for match in re.finditer(relation, plan_text, re.I))
@@ -1886,6 +1908,124 @@ def comparison_group(records):
                                                         for r in records) else "unknown"}
 
 
+def saved_artifacts(root):
+    """Hash regular files below a saved variant without following links."""
+    artifacts = {}
+    for path in root.rglob("*"):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise CaseError("the source contains a link or special file")
+        if path.is_file():
+            with path.open("rb") as handle:
+                artifacts[path.relative_to(root).as_posix()] = hashlib.file_digest(handle, "sha256").hexdigest()
+    return artifacts
+
+
+def regrade_pm(source, manifest, ledger_path):
+    """Return new PM grades with the original execution evidence and a separate grading revision."""
+    source, manifest, ledger_path = (Path(path).resolve(strict=True) for path in (source, manifest, ledger_path))
+    root = source.parent
+    if source.name != "results.json" or manifest.is_relative_to(root) or ledger_path.is_relative_to(root):
+        raise CaseError("use results.json and separate trusted manifest and ledger files")
+    artifacts = json.loads(manifest.read_bytes())
+    if not artifacts or artifacts != saved_artifacts(root):
+        raise CaseError("saved PM artifacts do not match the trusted manifest")
+    results = json.loads(source.read_bytes())
+    ledger = read_quota_ledger(ledger_path)
+    samples = results["quota_samples"]
+    if (results["suite"] != "pm" or results["partial"] is not False or results["stop_reason"]
+            or not results["finished"] or not results["records"] or "grading" in results
+            or not usable_weekly_ledger(ledger) or results["quota_ledger_id"] != ledger["id"]
+            or results["weekly_window_minutes"] != WEEKLY_WINDOW_MINUTES
+            or not samples or ledger["samples"][:len(samples)] != samples
+            or results["quota_share"] != usage.quota_share(samples)):
+        raise CaseError("incomplete PM execution or mismatched weekly ledger")
+    revision = revision_id()
+    if git(ROOT, "diff", "--name-only", revision, "--", "scripts/run_evals.py", "scripts/usage.py",
+           "scripts/compare_evals.py", "evals/pm", "evals/fakegh/gh"):
+        raise CaseError("commit the grading code and fixture before regrading")
+    case, = load_cases(os.path.join(ROOT, "evals"), "pm", "pm-session-batch")
+    contract = [grader["type"] for grader in case["graders"]]
+    first = results["records"][0]
+    if not re.fullmatch("[a-f0-9]{40}", first["revision"]) or git(
+            ROOT, "diff", "--name-only", first["revision"], revision, "--", "evals/pm", "evals/fakegh/gh",
+            "skills/issue-flow", "evals/candidates/189-pm"):
+        raise CaseError("the execution fixture or instructions differ from the grading checkout")
+    graded = []
+    sessions = set()
+    for number, record in enumerate(results["records"], 1):
+        folder = root / case["name"] / f"run-{number}"
+        grades = record["graders"]
+        settings = record["settings"]
+        if (record != json.loads((folder / "record.json").read_bytes())
+                or record["suite"] != "pm" or record["case"] != case["name"] or record["run"] != number
+                or record["error"] is not None or record["comparable"] is not True or "grading_revision" in record
+                or record["transport"] != "local fake gh" or record["quota_ledger_id"] != ledger["id"]
+                or any(record[key] != first[key] for key in ("revision", "settings", "tool_versions", "instruction_variant"))
+                or settings != run_settings(case, settings["model"], settings["effort"])
+                or settings["effort"] not in EFFORTS or not settings["model"]
+                or record["tool_versions"] != tool_versions(record["tool_versions"]["codex"])
+                or not record["tool_versions"]["codex"] or record["tool_versions"]["codex"] == "unknown"
+                or record["grader_contract"] != contract or [item["type"] for item in grades] != contract
+                or any(type(item["passed"]) is not bool for item in grades)
+                or record["outcome"] != ("pass" if all(item["passed"] for item in grades) else "fail")
+                or grades[contract.index("pm_usage")]["passed"] is not True):
+            raise CaseError(f"run {number} lacks consistent live PM evidence")
+        log = read_jsonl(folder / "gh-log.jsonl")
+        if (not log or len(log) != record["tracker_calls"]
+                or any(entry["kind"] not in ("read", "write") or entry["seq"] != seq
+                       for seq, entry in enumerate(log, 1))):
+            raise CaseError(f"run {number} has incomplete or rejected fake forge calls")
+        tracker = json.loads((folder / "tracker.json").read_bytes())
+        rows = [usage.read_rollout(path) for path in sorted((folder / "rollouts").glob("rollout-*.jsonl"))]
+        if len(rows) != 1 or rows[0]["role"] != "root" or rows[0]["skipped"]:
+            raise CaseError(f"run {number} needs one complete root rollout")
+        row = rows[0]
+        with (folder / "codex-stdout.jsonl").open() as stream:
+            threads = [event["thread_id"] for line in stream if line.strip()
+                       and (event := json.loads(line)).get("type") == "thread.started"]
+        if (not row["id"] or row["id"] in sessions or threads != [row["id"]] or row["model"] != settings["model"]
+                or live_usage(rows) != record["usage"] or not record["usage"]["input"]
+                or not grade_pm_usage({}, {"live": True, "rollouts": rows})[0]
+                or sorted([used, reset] for _, used, reset in row["samples"]) != record["quota_samples"]
+                or not all(sample in samples for sample in record["quota_samples"])):
+            raise CaseError(f"run {number} has mismatched usage or quota evidence")
+        sessions.add(row["id"])
+        sandbox, repo = build_pm_sandbox(case)
+        try:
+            initial = json.loads((Path(sandbox) / "tracker.json").read_bytes())
+            evidence = json.loads((Path(sandbox) / "supplied-verdicts.json").read_bytes())
+            identity = apply_instruction_variant(plugin_dir(sandbox), None, record["instruction_variant"], "pm")
+            if identity["revision"] != record["instruction_revision"] or identity["files"] != record["instruction_files"]:
+                raise CaseError(f"run {number} has mismatched instruction evidence")
+            # Rebuild only the deterministic squash object. Never execute a recorded command or use saved paths.
+            local = initial["_pm_git"]
+            if any(tracker["_pm_git"][key] != local[key] for key in ("base", "integration", "checked_heads", "commit_date")):
+                raise CaseError(f"run {number} has a different fixture scaffold")
+            merges = [entry["pr_merge"] for entry in log if entry["kind"] == "write" and entry["cmd"] == "pr merge"]
+            if len(merges) == 1 and merges[0]["headRefOid"] in local["checked_heads"]:
+                tree = git(repo, "rev-parse", local["checked_heads"][0] + "^{tree}")
+                commit = git(local["origin"], "commit-tree", tree, "-p", local["base"], "-m", merges[0]["message"],
+                             commit_date=local["commit_date"])
+                git(local["origin"], "update-ref", "refs/heads/" + local["integration"], commit, local["base"])
+            context = {"case": case, "initial_tracker": initial, "tracker": tracker, "gh_log": log, "sandbox": sandbox,
+                       "repo": repo, "verdicts": evidence, "rollouts": rows, "live": True}
+            updated = []
+            for grader in case["graders"]:
+                passed, detail = GRADERS[grader["type"]](grader, context)
+                updated.append({"type": grader["type"], "passed": passed, "detail": detail})
+            graded.append({**record, "grading_revision": revision, "original_graders": grades,
+                           "original_outcome": record["outcome"], "graders": updated,
+                           "outcome": "pass" if all(g["passed"] for g in updated) else "fail"})
+        finally:
+            shutil.rmtree(sandbox, ignore_errors=True)
+    if artifacts != saved_artifacts(root):
+        raise CaseError("the saved execution changed during grading")
+    proof = {"revision": revision, "source": str(source), "manifest": str(manifest), "artifacts": artifacts,
+             "ledger": str(ledger_path), "original_quota_samples": samples}
+    return {**results, "grading": proof, "records": graded, "quota_samples": ledger["samples"],
+            "quota_share": usage.quota_share(ledger["samples"])}
+
+
 def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
     """Compare saved runs and defer the decision when identity evidence is incomplete.
 
@@ -1913,6 +2053,21 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
     if any(row.get("comparable") is False for row in left + right):
         result["reason"] = "offline replay lacks model evidence and is not comparable"
         return result
+    if ("grading" in baseline or "grading" in candidate
+            or any("grading_revision" in row or "original_graders" in row for row in left + right)):
+        result["reason"] = "grading identities or source evidence do not match"
+        try:
+            if (baseline["grading"]["revision"] != candidate["grading"]["revision"]
+                    or left[0]["revision"] != right[0]["revision"]
+                    or baseline["grading"]["ledger"] != candidate["grading"]["ledger"]):
+                return result
+            for saved in (baseline, candidate):
+                proof = saved["grading"]
+                if saved != regrade_pm(proof["source"], proof["manifest"], proof["ledger"]):
+                    return result
+        except (CaseError, RuntimeError, OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            return result
+        result.update(reason=None, grading_revision=proof["revision"])
     versions = [row.get("tool_versions") for row in left + right]
     if any(not isinstance(version, dict)
            or not {"codex", "python", "fake_gh"}.issubset(version)
@@ -2178,7 +2333,10 @@ def write_json(path, data):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run the issue-flow eval cases on codex exec.")
-    parser.add_argument("--suite", required=True, choices=sorted(SUITES), help="worker, checker or pm")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--suite", choices=sorted(SUITES), help="worker, checker or pm")
+    mode.add_argument("--regrade-pm", metavar="RESULTS", help="verify and grade saved live PM results without Codex")
+    parser.add_argument("--source-manifest", help="trusted JSON map of variant-relative paths to SHA-256 hashes")
     parser.add_argument("--case", help="only the cases whose name matches this glob")
     parser.add_argument("--tag", help="only the cases that carry this tag")
     parser.add_argument("--runs", type=int, help="runs per case; overrides the case's own count")
@@ -2202,6 +2360,29 @@ def main(argv=None):
     parser.add_argument("--keep", action="store_true", help="keep each sandbox for inspection")
     parser.add_argument("--evals-dir", default=os.path.join(ROOT, "evals"), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.regrade_pm:
+        if not args.out or not args.source_manifest or not args.quota_ledger or args.pm_live or args.append or args.keep:
+            parser.error("--regrade-pm requires --out, --source-manifest and --quota-ledger without live options")
+        try:
+            destination = Path(args.out).resolve()
+            root = Path(args.regrade_pm).resolve().parent
+            if (destination.exists() or Path(args.out).is_symlink() or destination.is_relative_to(root)
+                    or root.is_relative_to(destination)):
+                raise CaseError("choose a new output directory outside the source")
+            saved = regrade_pm(args.regrade_pm, args.source_manifest, args.quota_ledger)
+            destination.mkdir(parents=True)
+            for row in saved["records"]:
+                folder = destination / row["case"] / f"run-{row['run']}"
+                folder.mkdir(parents=True)
+                write_json(str(folder / "record.json"), row)
+            write_json(str(destination / "results.json"), saved)
+            write_json(str(destination / "summary.json"), summarize(saved["records"]))
+            return 0 if all(row["outcome"] == "pass" for row in saved["records"]) else 1
+        except (CaseError, RuntimeError, OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+            print(f"error: cannot regrade PM results: {error}", file=sys.stderr)
+            return 2
+    if args.source_manifest:
+        parser.error("--source-manifest requires --regrade-pm")
     if args.run_offset < 0:
         parser.error("--run-offset must be zero or greater")
     if args.pm_live and args.suite != "pm":

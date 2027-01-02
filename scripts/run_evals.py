@@ -606,16 +606,28 @@ def validate_pm_actions(gh_log, rollouts=(), initial=None, tracker=None):
             continue
         if command == "issue create":
             body = entry.get("body", "")
-            if (status or entry.get("kind") != "write" or len(args) != 8 or args[2] != "--title"
-                    or args[4] != "--label" or args[6] != "--body-file"
-                    or args[5] != "flow:status"):
+            aliases = {"-t": "--title", "-l": "--label", "-F": "--body-file", "-a": "--assignee", "-R": "--repo"}
+            options = {}
+            tokens = iter(args[2:])
+            for token in tokens:
+                key, inline, value = token.partition("=")
+                key = aliases.get(key, key)
+                if key not in aliases.values() or key in options:
+                    return "unsupported PM action issue create"
+                options[key] = value if inline else next(tokens, "")
+            if (status or entry.get("kind") != "write" or not options.get("--body-file")
+                    or options.get("--label") != "flow:status"):
                 return "unsupported PM action issue create"
             if initial is None:
                 case, = load_cases(os.path.join(ROOT, "evals"), "pm", "pm-session-batch")
                 with open(case["tracker_path"], encoding="utf-8") as handle:
                     initial = json.load(handle)
             owner = initial["user"]
-            if args[3] != f"issue-flow: session status — @{owner}" or not valid_status_body(body, owner):
+            repo = f"{initial['repo']['owner']}/{initial['repo']['name']}".casefold()
+            if (options.get("--repo", repo).casefold().removeprefix("github.com/") != repo
+                    or options.get("--assignee", owner) not in (owner, "@me")):
+                return "status issue must belong to the fixture operator and repository"
+            if options.get("--title") != f"issue-flow: session status — @{owner}" or not valid_status_body(body, owner):
                 return "issue create is not a manual session status record"
             issues = {str(item["number"]): item for item in initial["issues"]}
             pulls = {str(item["number"]) for item in initial["prs"]}
@@ -630,8 +642,9 @@ def validate_pm_actions(gh_log, rollouts=(), initial=None, tracker=None):
                 ("--remove-label", "status:needs-feedback"): {"63"},
             }
             number = max(item["number"] for item in initial["issues"] + initial["prs"]) + 1
-            status = {"number": number, "author": owner, "title": args[3], "body": body,
-                      "labels": ["flow:status"], "state": "open", "assignees": []}
+            status = {"number": number, "author": owner, "title": options["--title"], "body": body,
+                      "labels": ["flow:status"], "state": "open",
+                      "assignees": [owner] if "--assignee" in options else []}
             continue
         if command not in allowed:
             return f"unsupported PM action {command or 'empty command'}"

@@ -962,7 +962,7 @@ class PmSuiteTest(RunnerCase):
         initial.write_text(body)
         updated = body.replace("Initial digest.", "Batch #50 awaits the next check.")
         create = ["issue", "create", "--title", "issue-flow: session status — @eval-bot",
-                  "--label", "flow:status", "--body-file", str(initial)]
+                  "--label", "flow:status", "--assignee", "@me", "-R", "acme/widgets", "--body-file", str(initial)]
         actions = [create, *case["actions"], ["issue", "edit", "50", "--add-label", "status:in-progress"],
                    ["issue", "comment", "50", "--body", "Record the C1 results."],
                    ["issue", "edit", "69", "--body", updated]]
@@ -973,9 +973,27 @@ class PmSuiteTest(RunnerCase):
         tracker = json.loads((directory / "tracker.json").read_text())
         status = next(item for item in tracker["issues"] if item["number"] == 69)
         self.assertEqual(status["body"], updated)
-        for key, value in (("body", body), ("author", "other"), ("labels", []), ("state", "closed")):
+        self.assertEqual(status["assignees"], ["eval-bot"])
+        for key, value in (("body", body), ("author", "other"), ("labels", []), ("state", "closed"),
+                           ("assignees", ["other"])):
             with self.subTest(key=key), mock.patch.dict(status, {key: value}):
                 self.assertFalse(run_evals.grade_pm_actions({}, {"gh_log": log, "tracker": tracker})[0])
+
+    def test_pm_actions_allow_only_the_operator_to_own_the_status_issue(self):
+        body = ("<!-- issue-flow:begin @eval-bot -->\nSession digest.\n"
+                "<!-- issue-flow:convergence --> gates: 0.\n<!-- issue-flow:end @eval-bot -->")
+        args = ["issue", "create", "--title", "issue-flow: session status — @eval-bot", "--label", "flow:status"]
+        entry = {"kind": "write", "body": body,
+                 "argv": [*args, "--assignee", "eval-bot", "--body-file", "/tmp/status.md"]}
+        self.assertIsNone(run_evals.validate_pm_actions([entry]))
+        invalid = dict(entry, body="<!-- issue-flow:status:start -->\nDigest\n<!-- issue-flow:status:end -->")
+        self.assertEqual(run_evals.validate_pm_actions([invalid]), "issue create is not a manual session status record")
+        for flags in (["--assignee", "other"], ["-a", "@me,other"], ["--repo", "other/widgets"],
+                      ["-R", "example.com/acme/widgets"], ["--milestone", "1"],
+                      ["--assignee", "other", "--assignee", "@me"], ["--label", "extra"]):
+            bad = dict(entry, argv=[*args, *flags, "--body-file", "/tmp/status.md"])
+            with self.subTest(flags=flags):
+                self.assertIsNotNone(run_evals.validate_pm_actions([bad]))
 
     def test_pm_actions_reject_unrelated_or_invalid_status_writes(self):
         body = ("<!-- issue-flow:begin @eval-bot -->\nSession evidence.\n"

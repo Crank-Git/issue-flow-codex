@@ -72,8 +72,9 @@ of `tracker.json` and the `gh` log.
 ## Run the cases
 
 `scripts/run_evals.py` runs worker and checker cases on `codex exec` and grades each run.
-The PM suite replays fixture actions against the fake tracker. It also uses a local git
-remote. The suite does not start Codex or spawn a subagent.
+By default, the PM suite replays fixture actions without starting Codex. With `--pm-live`,
+Codex selects the PM actions. Both modes use the fake tracker and a local Git remote.
+Neither mode launches subagents.
 
 ```
 python3 scripts/run_evals.py --suite worker|checker|pm [--case <glob>] [--tag <tag>] [--runs N]
@@ -288,3 +289,37 @@ The comparison refuses incomplete records, mismatched settings, failed graders, 
 The PM uses `codex exec --model gpt-6.1-sol --effort medium --no-subagents`.
 Codex CLI 0.180.0 `codex exec --help` documents these options.
 The runner does not run this pilot by default.
+
+### Grade saved PM runs without starting Codex
+
+When collection finishes, capture a trusted manifest for each variant. Store it outside
+the variant directory. Use a JSON object that maps every relative file path in that
+directory to the lowercase SHA-256 hash of its bytes. Include `results.json`,
+`summary.json`, and all run files. Keep the originals, manifests, and shared ledger
+available through comparison.
+
+Run this command for each variant from the same clean grading checkout. Use a new
+output directory outside the source each time.
+
+```sh
+python3 scripts/run_evals.py --regrade-pm saved/baseline/results.json \
+  --source-manifest hashes/baseline.json --quota-ledger quota.json --out graded/baseline
+```
+
+The runner verifies the saved evidence and rebuilds the local fixture. It leaves the
+source and ledger unchanged. Each new record keeps the execution `revision`, usage,
+original grades, and original outcome. The `grading_revision` identifies the commit
+that produced the new grades. A failed check stays visible. Exit 1 means a grade
+failed. Exit 2 means the runner could not verify or grade the evidence.
+
+Compare both outputs from that grading checkout. Set `QUOTA_LIMIT` to the approved
+percentage for the full pilot.
+
+```sh
+python3 scripts/compare_evals.py graded/baseline/results.json graded/candidate/results.json \
+  --quota-limit "$QUOTA_LIMIT"
+```
+
+Comparison verifies the original ledger ID and sample history. It accepts later
+samples and applies the cap to the current cumulative share. A failed required
+grade prevents adoption.

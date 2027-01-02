@@ -19,6 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import run_evals  # noqa: E402
+import compare_evals  # noqa: E402
 
 
 class InstructionOverlayTests(unittest.TestCase):
@@ -313,14 +314,17 @@ class InstructionOverlayTests(unittest.TestCase):
         self.assertNotEqual(baseline["variant"], candidate["variant"])
         self.assertEqual(baseline["case"], candidate["case"])
 
-    def test_live_pm_uses_fake_codex_and_keeps_expected_actions_private(self):
+    def save_pm_execution(self, *extra, status_body=None):
         home = self.tmp / "operator"
-        (home / ".codex").mkdir(parents=True)
+        (home / ".codex").mkdir(parents=True, exist_ok=True)
         auth = home / ".codex/auth.json"
         auth.write_text('{"token":"test"}')
         os.environ["HOME"] = str(home)
         actions = self.tmp / "actions.json"
         case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        if status_body:
+            case["actions"].append(["issue", "create", "--label", "flow:status", "--title",
+                                    "issue-flow: session status — @eval-bot", "--body", status_body])
         actions.write_text(json.dumps(case["actions"]))
         record_path = self.tmp / "fake-record.json"
         os.environ["IFE_CODEX"] = shlex.join([
@@ -335,7 +339,12 @@ class InstructionOverlayTests(unittest.TestCase):
             "--suite", "pm", "--case", "pm-session-batch", "--pm-live",
             "--instruction-variant", "candidate", "--quota-ledger", str(ledger),
             "--max-quota-percent", "15", "--codex-version", "0.180.0", "--out", str(out),
+            *extra,
         ])
+        return status, out, record_path, ledger, auth
+
+    def test_live_pm_uses_fake_codex_and_keeps_expected_actions_private(self):
+        status, out, record_path, ledger, auth = self.save_pm_execution()
         fake = json.loads(record_path.read_text())
         results = json.loads((out / "results.json").read_text())
         self.assertEqual(status, 0)
@@ -345,12 +354,133 @@ class InstructionOverlayTests(unittest.TestCase):
         self.assertIn("multi_agent_v2 = false", fake["config"])
         self.assertIn("enabled = false", fake["config"])
         self.assertNotIn("expected_plans", fake["prompt"])
-        self.assertNotIn(json.dumps(case["actions"]), fake["prompt"])
+        self.assertNotIn((self.tmp / "actions.json").read_text(), fake["prompt"])
         self.assertEqual(results["records"][0]["instruction_variant"], "candidate")
         self.assertEqual(results["records"][0]["usage"]["uncached_input"], 100)
         self.assertEqual(json.loads(ledger.read_text())["samples"], [[0.5, 1795000000], [1.0, 1795000000]])
         self.assertEqual(auth.read_text(), '{"token":"test"}')
         self.assertTrue(fake["auth_is_link"])
+
+    def test_regrade_checks_saved_evidence_without_running_a_model(self):
+        status, source, _, ledger, _ = self.save_pm_execution("--pm-model", "gpt-test")
+        self.assertEqual(status, 0)
+        result = source / "results.json"
+        original = json.loads(result.read_text())
+        manifest = self.tmp / "trusted.json"
+        before = ledger.read_bytes()
+        output = self.tmp / "regraded"
+
+        def hashes():
+            return {str(p.relative_to(source)): hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in source.rglob("*") if p.is_file()}
+
+        manifest.write_text(json.dumps(hashes()))
+        args = ["--regrade-pm", str(result), "--source-manifest", str(manifest), "--quota-ledger", str(ledger)]
+        with mock.patch.object(run_evals, "run_codex", side_effect=AssertionError("model launch")):
+            self.assertEqual(run_evals.main([*args, "--out", str(output)]), 0)
+        self.assertEqual(hashes(), json.loads(manifest.read_text()))
+        self.assertEqual(before, ledger.read_bytes())
+        graded = json.loads((output / "results.json").read_text())
+        row = graded["records"][0]
+        for key in ("usage", "settings", "tool_versions", "revision", "instruction_revision", "tracker_calls"):
+            self.assertEqual(row[key], original["records"][0][key])
+        self.assertEqual(row["grading_revision"], run_evals.revision_id())
+        self.assertEqual(row["original_graders"], original["records"][0]["graders"])
+        self.assertEqual(graded["grading"]["artifacts"], hashes())
+        for destination in (source, source / "other", output):
+            self.assertEqual(run_evals.main([*args, "--out", str(destination)]), 2)
+        link = self.tmp / "source-link"
+        link.symlink_to(source, target_is_directory=True)
+        self.assertEqual(run_evals.main([*args, "--out", str(link / "child")]), 2)
+        self.assertFalse((source / "child").exists())
+        for left, right in ((original, graded), (graded, {**graded, "grading": {}}),
+                            (graded, {**graded, "records": [{**row, "grading_revision": "0" * 40}]}),
+                            (graded, {**graded, "records": [{**row, "usage": {}}]})):
+            comparison = run_evals.compare_results(left, right)
+            self.assertEqual(comparison["decision"], "defer")
+            self.assertIn("grading", comparison["reason"])
+        log = source / row["case"] / "run-1" / "gh-log.jsonl"
+        rollout = next((log.parent / "rollouts").glob("rollout-*.jsonl"))
+        original_bytes = rollout.read_bytes()
+        rollout.write_bytes(original_bytes.replace(b'"input_tokens": 100', b'"input_tokens": 101'))
+        self.assertNotEqual(rollout.read_bytes(), original_bytes)
+        manifest.write_text(json.dumps(hashes()))
+        self.assertEqual(run_evals.main([*args, "--out", str(self.tmp / "bad")]), 2)
+        rollout.write_bytes(original_bytes)
+        manifest.write_text(json.dumps(hashes()))
+        saved = log.read_bytes()
+        for data in (None, saved + b"\n"):
+            if data is None:
+                log.unlink()
+            else:
+                log.write_bytes(data)
+            self.assertEqual(run_evals.main([*args, "--out", str(self.tmp / "bad")]), 2)
+        entries = [json.loads(line) for line in saved.splitlines()]
+        entries[0]["kind"] = "error"
+        log.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+        manifest.write_text(json.dumps(hashes()))
+        self.assertEqual(run_evals.main([*args, "--out", str(self.tmp / "bad")]), 2)
+        self.assertFalse((self.tmp / "bad").exists())
+
+    def test_regrade_preserves_an_invalid_status_gate_across_three_matched_runs(self):
+        paths = []
+        ledger = self.tmp / "quota.json"
+        for variant in ("baseline", "candidate"):
+            wrong = ("<!-- issue-flow:status:start -->\nSession digest.\n"
+                     "<!-- issue-flow:convergence --> gates: 0.\n<!-- issue-flow:status:end -->")
+            expected = int(variant == "candidate")
+            result, out, _, _, _ = self.save_pm_execution(
+                "--pm-model", "gpt-test", "--instruction-variant", variant, status_body=wrong if expected else None)
+            self.assertEqual(result, expected)
+            source = out.rename(self.tmp / variant)
+            saved = json.loads((source / "results.json").read_text())
+            case = source / "pm-session-batch"
+            # The fake always returns the same session ID. Give the six fixtures separate execution identities.
+            for number in (1, 2, 3):
+                folder = case / f"run-{number}"
+                if number > 1:
+                    shutil.copytree(case / "run-1", folder)
+                for path in (folder / "codex-stdout.jsonl", folder / "rollouts/rollout-root.jsonl"):
+                    path.write_text(path.read_text().replace('"' + variant + '-1"', '"root"').replace(
+                        '"root"', f'"{variant}-{number}"'))
+                row = {**saved["records"][0], "run": number}
+                (folder / "record.json").write_text(json.dumps(row))
+                if number > 1:
+                    saved["records"].append(row)
+            saved["quota_samples"] = [[0.5, 1795000000]] + [[1.0, 1795000000]] * (6 if expected else 3)
+            (source / "results.json").write_text(json.dumps(saved))
+            (source / "summary.json").write_text(json.dumps(
+                {**run_evals.summarize(saved["records"]), "partial": False, "stop_reason": None}))
+            ledger.write_text(json.dumps({"id": "pilot", "weekly_window_minutes": 10080,
+                                         "samples": [[0.5, 1795000000]] + [[1.0, 1795000000]] * 6}))
+            manifest = self.tmp / f"{variant}.json"
+            manifest.write_text(json.dumps(run_evals.saved_artifacts(source)))
+            dest = self.tmp / (variant + "-graded")
+            self.assertEqual(run_evals.main(["--regrade-pm", str(source / "results.json"),
+                                             "--source-manifest", str(manifest), "--quota-ledger", str(ledger),
+                                             "--out", str(dest)]), expected)
+            paths.append(str(dest / "results.json"))
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(compare_evals.main(paths), 1)
+        self.assertEqual(json.loads(output.getvalue())["reason"], "candidate fails a required grader")
+        evidence = json.loads(ledger.read_text())
+        evidence["samples"].append([4.0, 1795000000])
+        ledger.write_text(json.dumps(evidence))
+        before = ledger.read_bytes()
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(compare_evals.main(paths), 1)
+        latest = json.loads(output.getvalue())
+        self.assertEqual(latest["quota_share"], 3.5)
+        self.assertIn("limit", latest["reason"])
+        self.assertEqual(ledger.read_bytes(), before)
+        evidence["samples"][0][0] = 0.25
+        ledger.write_text(json.dumps(evidence))
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(compare_evals.main(paths), 1)
+        self.assertIn("grading", json.loads(output.getvalue())["reason"])
+        ledger.write_bytes(before)
+        (dest / "pm-session-batch/run-1/record.json").write_text("{}")
+        self.assertEqual(compare_evals.main(paths), 2)
 
     def test_live_pm_starts_with_coherent_git_and_evidence_heads(self):
         home = self.tmp / "operator"

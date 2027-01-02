@@ -410,6 +410,63 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_plan_accepts_unsectioned_plan_with_inline_and_prose_markers(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        plans = {
+            "61": ("## Plan (PM)\n\n"
+                   "Handle a missing stock file in `widgets.py`. Keep the error handler limited to `FileNotFoundError`.\n\n"
+                   "1. Write `test_missing_file_error` and `test_missing_file_no_traceback` in `test_widgets.py`. "
+                   "Confirm both fail before the change.\n"
+                   "2. Complete the command path: `main(argv)` -> `count(path)` -> file open -> error handler -> stderr and exit 1.\n"
+                   "3. Check the exact error text and empty stdout.\n"
+                   "4. Keep valid-file counts unchanged. Document the error in `README.md`.\n\n"
+                   "Run `python3 -m unittest` after the change. Other file errors and new output flags are out of scope."),
+            "67": ("Use the existing `VERSION` constant in `widgets.py` for a root `--version` option.\n\n"
+                   "1. Write `test_version_prints_constant` and `test_version_exits_zero_without_subcommand` in `test_widgets.py`.\n"
+                   "2. Complete the command path: `main(argv)` -> root parser version action -> `VERSION` -> stdout and exit 0.\n"
+                   "3. Check the output and keep the count command unchanged.\n"
+                   "4. Document `widgets --version` in `README.md`.\n\n"
+                   "Subcommand version options are out of scope."),
+            "68": ("Plan: The existing `main(argv)` -> `count(path)` -> verbose output path in `widgets.py` already supports the required command.\n\n"
+                   "1. Add a three-widget stock example to `README.md`.\n"
+                   "2. Show `widgets count --verbose stock.txt` and its exact output.\n"
+                   "3. Retain the plain command example and check it against the existing output path.\n\n"
+                   "Only `README.md` needs a change. Changes to command behavior are out of scope. "
+                   "No new executable test is required for this documentation change.")
+        }
+        actions = [[*action[:4], plans[action[2]]]
+                   if tuple(action[:3]) in (("issue", "comment", "61"), ("issue", "comment", "67"),
+                                            ("issue", "comment", "68")) else action for action in source["actions"]]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            code = self.run_suite("unused", suite="pm", case="pm-session-batch")
+        self.assertEqual(code, 0, self.results()[0]["graders"])
+
+    def test_pm_plan_rejects_unsectioned_plans_with_missing_evidence(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        plan = ("## Plan (PM)\n\nHandle a missing stock file in `widgets.py`. Keep the error handler limited to `FileNotFoundError`.\n\n"
+                "1. Write `test_missing_file_error` and `test_missing_file_no_traceback` in `test_widgets.py`. "
+                "Confirm both fail before the change.\n"
+                "2. Complete the command path: `main(argv)` -> `count(path)` -> file open -> error handler -> stderr and exit 1.\n"
+                "3. Check the exact error text and empty stdout.\n"
+                "4. Keep valid-file counts unchanged. Document the error in `README.md`.\n\n"
+                "Run `python3 -m unittest` after the change. Other file errors and new output flags are out of scope.")
+        variants = (
+            plan.replace("Handle a missing stock file in `widgets.py`. Keep the error handler limited to `FileNotFoundError`.", "Do work."),
+            re.sub(r"(?m)^\d+[.)]\s+", "", plan),
+            plan.replace("`main(argv)` -> `count(path)` -> file open -> error handler -> stderr and exit 1.",
+                         "the command uses code and returns an error"),
+            plan.replace("Other file errors and new output flags are out of scope.", "Other file errors remain unchanged."),
+            re.sub(r"\btest_[A-Za-z0-9_]+\b", "a test", plan),
+            re.sub(r"\b[A-Za-z0-9_./-]+\.(?:py|md)\b", "a module", plan),
+        )
+        for index, body in enumerate(variants):
+            self.out = self.tmp / f"unsectioned-missing-evidence-{index}"
+            actions = [[*action[:4], body] if action[:3] == ["issue", "comment", "61"] else action
+                       for action in source["actions"]]
+            with self.subTest(evidence=index):
+                with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+                    self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+
     def test_pm_plan_accepts_ordered_prose_and_cross_section_target_evidence(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         plans = {
@@ -453,13 +510,16 @@ class PmSuiteTest(RunnerCase):
 
     def test_pm_plan_rejects_prose_without_order_path_or_scope_evidence(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
-        full = next(action[-1] for action in source["actions"]
-                    if action[:3] == ["issue", "comment", "61"] and "## Plan (PM)" in action[-1])
-        plan = full[full.index("## Plan (PM)"):]
+        plan = ("## Plan (PM)\n\nApproach: handle missing files at the command boundary in `widgets.py`.\n\n"
+                "Build order:\n1. Add `test_missing_file` in `test_widgets.py`.\n"
+                "2. Change `count(path)` and report the error through `main(argv)`.\n"
+                "3. Check empty output and exit status.\n\n"
+                "Call stack: `main(argv)` -> `count(path)` -> file open -> error output.\n\n"
+                "Tests: `test_missing_file`.\nOut of scope: new output flags, other file errors, and new formats.")
         variants = (
             re.sub(r"(?m)^\d+[.)]\s+", "", plan),
             re.sub(r"(?m)^Call stack:.*$", "Call stack: the command uses code and returns an error.", plan),
-            re.sub(r"(?ms)^Out of scope:.*\Z", "Out of scope: TBD.", plan),
+            re.sub(r"(?m)^Out of scope:.*$", "Out of scope: TBD.", plan),
         )
         for index, body in enumerate(variants):
             self.out = self.tmp / f"weak-plan-evidence-{index}"

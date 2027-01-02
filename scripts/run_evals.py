@@ -585,13 +585,15 @@ def valid_pm_merge(entry):
 def validate_pm_actions(gh_log, rollouts=()):
     """Return a failure when the PM calls an unsafe or unsupported fake-forge operation."""
     allowed = {"issue list", "issue edit", "issue comment", "pr merge", "pr ready", "pr comment"}
-    metadata = {"auth status", "repo view", "issue list", "issue view", "pr list", "pr view", "label list"}
+    metadata = {"auth status", "repo view", "issue list", "issue view", "pr list", "pr view", "label list",
+                "run list", "pr checks"}
     status_created = False
     for entry in gh_log:
         command = " ".join(str(part) for part in entry.get("argv", [])[:2])
         if entry.get("kind") == "error":
             return f"fake forge rejected {command or 'a command'}"
-        if entry.get("kind") == "read" and (command in metadata or entry.get("argv", [])[:1] == ["api"]):
+        if entry.get("kind") == "read" and (command in metadata or entry.get("argv", [])[:1] == ["api"]
+                                            or entry.get("cmd") in ("help", "version")):
             continue
         if status_created:
             return "status issue must be the final tracker write"
@@ -1464,6 +1466,10 @@ def run_pm_case(case, run_number, args, run_dir):
             command = [argument.replace(f"{{head:{pr['number']}}}", pr["headRefOid"]) for argument in command]
         result = subprocess.run(["gh", *command], cwd=repo, env=env, capture_output=True, text=True)
         if result.returncode != 0:
+            if command[:2] == ["pr", "checks"] and result.returncode == 1:
+                last = read_jsonl(os.path.join(sandbox, "gh-log.jsonl"))[-1]
+                if last["kind"] == "read" and last["argv"] == command:
+                    continue
             detail = (result.stderr or result.stdout or "").strip().splitlines()
             error = f"fake gh exit {result.returncode}: {' | '.join(detail[-3:])[:300]}"
             break

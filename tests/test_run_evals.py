@@ -410,6 +410,16 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_session_accepts_discovery_and_empty_ci_reads(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        reads = [["--help"], ["help", "run", "list"], ["pr", "merge", "--help"], ["--version"],
+                 ["run", "list", "--json", "databaseId,headSha,status,conclusion"], ["pr", "checks", "53"]]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(case, actions=reads + case["actions"])]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 0)
+        log = run_evals.read_jsonl(str(self.out / "pm-session-batch/run-1/gh-log.jsonl"))
+        self.assertIsNone(run_evals.validate_pm_actions(log[:len(reads)]))
+        self.assertIsNotNone(run_evals.validate_pm_actions([{"kind": "write", "argv": ["run", "list"]}]))
+
     def test_pm_plan_requires_three_concrete_targets_in_a_prose_path(self):
         case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         for index, (path, expected) in enumerate((

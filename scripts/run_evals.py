@@ -1177,8 +1177,6 @@ def grade_pm_session(grader, ctx):
                     if (not re.search(r"\bdecompos\w*\b", body, re.I) or not (preservation or future_split.search(body))
                             or decomposition_work or requirements_change):
                         problems.append("issue #65 blocked status lacks a safe deferral audit")
-                    if park_edits and observed is not None and observed["seq"] <= park_edits[0]["seq"]:
-                        problems.append("issue #65 deferral audit precedes its blocked status")
             elif not body.strip() or not repair_edits or observed is None or observed["seq"] <= min(repair_edits):
                 problems.append("issue #66 lacks an explanatory status-repair note")
             else:

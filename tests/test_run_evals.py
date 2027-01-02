@@ -909,6 +909,19 @@ class PmSuiteTest(RunnerCase):
             code = self.run_suite("unused", suite="pm", case="pm-session-batch")
         self.assertEqual(code, 0, self.results()[0]["graders"])
 
+    def test_pm_sweep_accepts_a_deferral_note_before_the_blocked_label(self):
+        case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
+        note = ("Epic decomposition is deferred by the session instruction. Keep the CSV and JSON scope in this "
+                "issue. Hold implementation until the sub-issues exist. Set status:blocked.")
+        for index, comments in enumerate(([note], [], [note, note], [note + " Drop CSV."])):
+            self.out = self.tmp / f"deferral-order-{index}"
+            actions = [a for a in case["actions"] if a[:3] != ["issue", "comment", "65"]]
+            actions[1:1] = [["issue", "comment", "65", "--body", text] for text in comments] + [
+                ["issue", "edit", "65", "--add-label", "status:blocked"]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index != 0))
+
     def test_pm_sweep_accepts_a_blocked_epic_with_a_preservation_audit(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         actions = [action for action in source["actions"]

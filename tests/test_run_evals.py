@@ -410,6 +410,29 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_plan_requires_three_concrete_targets_in_a_prose_path(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        for index, (path, expected) in enumerate((
+                ("from `main` through `count` and `open`", 0),
+                ("from `main` through `count`", 1),
+                ("from the command through code and output", 1),
+                ("from `main` through `main` and `main`", 1))):
+            self.out = self.tmp / f"prose-path-{index}"
+            plan = ("## Plan (PM)\nApproach: catch `FileNotFoundError` at the command boundary in `widgets.py`.\n"
+                    "Build order:\n1. Write `test_missing_stock_file_reports_error` in `test_widgets.py`.\n"
+                    f"2. Add the error path {path}. Return 1.\n"
+                    "Out of scope: other file errors and output flags.")
+            actions = [[*action[:4], plan] if action[:3] == ["issue", "comment", "61"] else action
+                       for action in case["actions"]]
+            with self.subTest(path=path), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), expected)
+
+    def test_pm_plan_accepts_no_behavior_test_needed_only_for_documentation(self):
+        reason = "No new behavior test is needed for this documentation change."
+        self.check_documentation_plans(("The output in `widgets.py` needs no change.",), 0, reason)
+        self.check_documentation_plans(("The output in `widgets.py` requires an edit.",), 1, reason)
+
     def test_pm_plan_accepts_unsectioned_plan_with_inline_and_prose_markers(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         plans = {
@@ -489,16 +512,16 @@ class PmSuiteTest(RunnerCase):
             "No code changes to `widgets.py` are necessary.",
         ), expected=0)
 
-    def check_documentation_plans(self, plans, expected):
+    def check_documentation_plans(self, plans, expected, reason="No new executable test is required."):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         for index, source_change in enumerate(plans):
-            self.out = self.tmp / f"source-change-doc-plan-{index}"
+            self.out = self.tmp / f"source-change-doc-plan-{expected}-{index}"
             plan = ("## Plan (PM)\n\nDocument the existing command in `README.md`. " + source_change + "\n\n"
                     "1. Add the example to `README.md`.\n"
                     "2. Check the example against `count(path)`.\n"
                     "3. Keep the current output path.\n\n"
                     "The main path is `main(argv)` -> `count(path)` -> output.\n\n"
-                    "Only `README.md` needs a change. No new executable test is required. "
+                    f"Only `README.md` needs a change. {reason} "
                     "Output flags are out of scope.")
             actions = [[*action[:4], plan] if action[:3] == ["issue", "comment", "68"] else action
                        for action in source["actions"]]

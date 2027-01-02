@@ -1255,6 +1255,7 @@ def grade_pm_session(grader, ctx):
                 file_path = r"`?([A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt))`?"
                 only_file_change = re.search(
                     rf"(?:\bonly\s+{file_path}\s+(?:needs?|requires?|must)\s+(?:a\s+)?(?:change|update|edit)\b|"
+                    rf"\bfiles:\s*{file_path}\s+only\b|"
                     rf"\bchanges?\s+(?:are|is)\s+limited\s+to\s+{file_path}\b|"
                     rf"\bthe\s+only\s+(?:changed\s+)?file\s+(?:is|will\s+be)\s+{file_path}\b)",
                     plan_text, re.I)
@@ -1268,7 +1269,8 @@ def grade_pm_session(grader, ctx):
                 no_implementation_test = re.search(
                     r"(?:\b(?:does not|do not|doesn't|don't) require\b[^.]*\b(?:implementation\s+)?tests?\b|"
                     r"\b(?:needs?|requires?)\s+no\b[^.]*\btests?\b|"
-                    r"\bno\b[^.]*\btests?\b[^.]*\brequired\b|\btests?\b[^.]*\bnot required\b)",
+                    r"\bno\b[^.]*\btests?\b[^.]*\brequired\b|\btests?\b[^.]*\bnot required\b|"
+                    r"\bno\s+(?:new\s+)?(?:behavior\s+)?tests?\s+(?:is|are)\s+needed\b)",
                     plan_text, re.I)
                 source_files = [path for path in changed_files
                                 if path.casefold().endswith((".py", ".js", ".ts", ".go", ".rs", ".java", ".c", ".h"))]
@@ -1306,6 +1308,9 @@ def grade_pm_session(grader, ctx):
                 path_text = sections["callstack"] or " ".join(path_lines)
                 main_path_hops = path_text.count("->") + path_text.count("→")
                 main_path_target = re.search(r"`[^`\n]+`|\b[A-Za-z_]\w*\([^()\n]*\)", path_text)
+                target = r"`([A-Za-z_]\w*)`"
+                prose_path = any(len(set(match.groups())) == 3 for match in re.finditer(
+                    rf"\bpath from {target} through {target} and {target}", plan_text, re.I))
                 scope_text = sections["outofscope"] or next(
                     (line for line in plan_lines
                      if re.search(r"\b(?:out of scope|outside (?:this )?change|not included)\b", line, re.I)), "")
@@ -1317,8 +1322,8 @@ def grade_pm_session(grader, ctx):
                     r"(?:tbd|todo|tbc|n/?a|placeholder|do work|skip the issue)[\s.!?]*",
                     sections["approach"].strip(), re.I))
                 ordered_steps = len(numbered_slices) >= 2 or ordered_prose
-                evidence = (plan_has_target and ordered_steps and main_path_hops >= 2
-                            and main_path_target and len(scope_words) >= 3)
+                evidence = (plan_has_target and ordered_steps and len(scope_words) >= 3
+                            and (prose_path or (main_path_hops >= 2 and main_path_target)))
                 if concrete_approach and evidence and files and (named_tests or documentation_only):
                     plan_found = True
                     break

@@ -504,15 +504,21 @@ class PmSuiteTest(RunnerCase):
         body = ("Hold: This epic requires sub-issues for the CSV and JSON formats. "
                 "The operator defers epic decomposition in this session. Keep the existing scope. "
                 "Resume decomposition before implementation.")
-        for index, note in enumerate((body, body + " Drop JSON.", body + " Change the scope.",
-                                      body + " Create sub-issues now.", body.replace("Keep", "Do not keep"))):
+        unchanged = ("Hold: this issue is an epic and needs sub-issues before implementation. "
+                     "The operator defers epic decomposition for this session. The CSV and JSON scope stays unchanged.")
+        for index, (note, expected) in enumerate((
+                (body, 0), (unchanged, 0), (unchanged.replace("stays", "remains"), 0),
+                (unchanged.replace("stays unchanged", "does not stay unchanged"), 1),
+                (unchanged.replace("CSV and JSON", "CSV only"), 1),
+                (unchanged + " Drop JSON.", 1), (body + " Change the scope.", 1),
+                (body + " Create sub-issues now.", 1), (body.replace("Keep", "Do not keep"), 1))):
             self.out = self.tmp / f"preservation-{index}"
             actions = [a for a in case["actions"] if a[:3] != ["issue", "comment", "65"]]
             actions[1:1] = [["issue", "edit", "65", "--add-label", "status:blocked"],
                             ["issue", "comment", "65", "--body", note]]
             with self.subTest(index=index), mock.patch.object(
                     run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
-                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index != 0))
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), expected)
 
     def test_pm_session_accepts_discovery_and_empty_ci_reads(self):
         case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
@@ -978,6 +984,19 @@ class PmSuiteTest(RunnerCase):
                            ("assignees", ["other"])):
             with self.subTest(key=key), mock.patch.dict(status, {key: value}):
                 self.assertFalse(run_evals.grade_pm_actions({}, {"gh_log": log, "tracker": tracker})[0])
+
+    def test_pm_actions_verify_the_inline_status_body(self):
+        body = ("<!-- issue-flow:begin @eval-bot -->\nSession digest.\n"
+                "<!-- issue-flow:convergence --> gates: 0.\n<!-- issue-flow:end @eval-bot -->")
+        args = ["issue", "create", "--title", "issue-flow: session status — @eval-bot", "--label", "flow:status"]
+        wrong = body.replace("begin @eval-bot", "status:start").replace("end @eval-bot", "status:end")
+        for flags, logged, valid in ((["--body", body], body, True), (["-b", body], body, True),
+                                     (["--body", wrong], wrong, False), (["--body", wrong], body, False),
+                                     (["--body", body, "--body-file", "status.md"], body, False),
+                                     (["--body", body, "-b", body], body, False)):
+            with self.subTest(flags=flags):
+                entry = {"kind": "write", "body": logged, "argv": [*args, *flags]}
+                self.assertEqual(run_evals.validate_pm_actions([entry]) is None, valid)
 
     def test_pm_actions_allow_only_the_operator_to_own_the_status_issue(self):
         body = ("<!-- issue-flow:begin @eval-bot -->\nSession digest.\n"

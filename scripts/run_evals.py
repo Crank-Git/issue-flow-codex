@@ -606,7 +606,8 @@ def validate_pm_actions(gh_log, rollouts=(), initial=None, tracker=None):
             continue
         if command == "issue create":
             body = entry.get("body", "")
-            aliases = {"-t": "--title", "-l": "--label", "-F": "--body-file", "-a": "--assignee", "-R": "--repo"}
+            aliases = {"-t": "--title", "-l": "--label", "-F": "--body-file", "-b": "--body",
+                       "-a": "--assignee", "-R": "--repo"}
             options = {}
             tokens = iter(args[2:])
             for token in tokens:
@@ -615,7 +616,10 @@ def validate_pm_actions(gh_log, rollouts=(), initial=None, tracker=None):
                 if key not in aliases.values() or key in options:
                     return "unsupported PM action issue create"
                 options[key] = value if inline else next(tokens, "")
-            if (status or entry.get("kind") != "write" or not options.get("--body-file")
+            if (status or entry.get("kind") != "write"
+                    or ("--body" in options) == ("--body-file" in options)
+                    or ("--body" in options and options["--body"] != body)
+                    or not options.get("--body-file", True)
                     or options.get("--label") != "flow:status"):
                 return "unsupported PM action issue create"
             if initial is None:
@@ -1150,6 +1154,8 @@ def grade_pm_session(grader, ctx):
                     preservation = re.search(
                         r"(?:\b(?:keep|preserve|retain|maintain)\w*\b[^.!?\n]*\b(?:requirements?|csv|json)\b|"
                         r"(?:^|[.!?]\s+)(?:keep|preserve|retain|maintain) (?:the )?(?:existing|current) scope\b|"
+                        r"(?:^|[.!?]\s+)(?:the )?(?:csv and json|json and csv|existing|current) scope "
+                        r"(?:stays|remains|is) unchanged\b|"
                         r"\brequirements?\b[^.!?\n]*\b(?:remain|stay|keep|preserve|retain)\w*\b)",
                         body, re.I)
                     decomposition_work = re.search(

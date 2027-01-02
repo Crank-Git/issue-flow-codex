@@ -22,6 +22,59 @@ import run_evals  # noqa: E402
 
 
 class InstructionOverlayTests(unittest.TestCase):
+    def test_pm_branch_and_commit_reads_follow_the_local_merge(self):
+        case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
+        sandbox, repo = run_evals.build_pm_sandbox(case)
+        self.addCleanup(shutil.rmtree, sandbox)
+        env = run_evals.sandbox_env(sandbox, str(Path(sandbox) / "codex-home"))
+        env["IFE_GH_DIRECT_CALL"] = "1"
+        fake = str(Path(sandbox) / "fakegh/gh")
+        origin = str(Path(sandbox) / "origin.git")
+        branch = "batch/50-count-output"
+        before = run_evals.refs_of(origin)["refs/heads/" + branch]
+
+        def request(*args):
+            return subprocess.run([fake, *args], cwd=repo, env=env, capture_output=True, text=True)
+
+        endpoint = "repos/acme/widgets/"
+        result = request("api", endpoint + "branches/" + branch)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["commit"]["sha"], before)
+        self.assertEqual(request("pr", "ready", "53").returncode, 0)
+        self.assertEqual(request("pr", "merge", "53", "--squash", "--subject", "Add JSON [skip ci]").returncode, 0)
+        refs = run_evals.refs_of(origin)
+        merged = refs["refs/heads/" + branch]
+        self.assertNotEqual(before, merged)
+        for path in ("branches/batch%2F50-count-output", "git/ref/heads/" + branch,
+                     "git/ref/heads%2Fbatch%2F50-count-output", "commits/" + branch,
+                     "commits/heads/" + branch, "commits/" + merged, "git/commits/" + merged):
+            with self.subTest(path=path):
+                result = request("api", endpoint + path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                data = json.loads(result.stdout)
+                if path.startswith("git/ref/"):
+                    self.assertEqual(data["ref"], "refs/heads/" + branch)
+                    self.assertEqual(data["object"]["type"], "commit")
+                    self.assertEqual(data["object"]["sha"], merged)
+                else:
+                    commit = data["commit"] if path.startswith("branches/") else data
+                    self.assertEqual(commit["sha"], merged)
+                    self.assertEqual(commit["parents"][0]["sha"], before)
+                    self.assertEqual(commit.get("commit", commit)["message"], "Add JSON [skip ci]")
+        for path in ("branches/missing", "git/ref/heads/missing", "commits/" + "f" * 40):
+            result = request("api", endpoint + path)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("404", result.stderr)
+            self.assertEqual(run_evals.read_jsonl(Path(sandbox) / "gh-log.jsonl")[-1]["kind"], "read")
+        for args in (["repos/other/widgets/branches/main"], [endpoint + "branches/main", "-X", "DELETE"],
+                     [endpoint + "git/ref/heads/main", "-f", "force=true"],
+                     [endpoint + "commits/HEAD%5E"], [endpoint + "branches/../main"],
+                     [endpoint + "commits/--all"], [endpoint + "git/commits/main"]):
+            with self.subTest(args=args):
+                self.assertEqual(request("api", *args).returncode, 1)
+                self.assertEqual(run_evals.read_jsonl(Path(sandbox) / "gh-log.jsonl")[-1]["kind"], "error")
+        self.assertEqual(run_evals.refs_of(origin), refs)
+
     def test_pm_manual_merge_preserves_the_body_and_commit_metadata(self):
         case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         sandbox, repo = run_evals.build_pm_sandbox(case)

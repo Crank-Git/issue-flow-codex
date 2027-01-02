@@ -410,6 +410,56 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_plan_accepts_a_scenario_with_a_concrete_test_file(self):
+        case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
+        plan = ("## Plan (PM)\nScope: handle a missing stock file through the count command.\n"
+                "1. Write failing tests in `test_widgets.py` for both acceptance criteria.\n"
+                "2. Handle the missing file at the command boundary in `widgets.py`.\n"
+                "Call stack: `main(argv)` -> `count(args.path)`.\n"
+                "Tests: capture stderr, stdout, and return code for a missing file. Require no traceback.\n"
+                "Exclusions: new flags, new formats and permission errors.")
+        for index, (body, expected) in enumerate((
+                (plan, 0), (plan.replace("capture stderr, stdout, and return code for a missing file.",
+                                        "cover plain comments, indented comments, inline `#` and blank lines."), 0),
+                (plan.replace("capture stderr, stdout, and return code for a missing file. Require no traceback.",
+                              "check that the new tests work."), 1),
+                (plan.replace("test_widgets.py", "the suite"), 1),
+                (plan.replace("Exclusions:", "Dependencies:"), 1),
+                (plan.split("Exclusions:")[0] + "Exclusions: TBD.\nDecision: leave the issue ready.", 1),
+                (plan.replace("capture stderr, stdout, and return code for a missing file.",
+                              "do not test stdout or stderr."), 1),
+                (plan.replace("`main(argv)` -> `count(args.path)`", "`input` -> `output`"), 1),
+                (plan.replace("1. ", "").replace("2. ", ""), 1),
+                (plan.replace("`main(argv)` -> `count(args.path)`", "input -> output"), 1),
+                (plan.replace("`main(argv)` -> `count(args.path)`", "`main(argv)` and `count(args.path)`"), 1))):
+            self.out = self.tmp / f"scenario-{index}"
+            actions = [[*a[:4], body] if a[:3] == ["issue", "comment", "61"] else a for a in case["actions"]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), expected)
+
+    def test_pm_plan_distinguishes_a_documented_call_from_a_source_edit(self):
+        case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
+        plan = ("## Plan (PM)\nScope: document the existing verbose count behavior.\n"
+                "1. Update `README.md` with `widgets count --verbose stock.txt`.\n"
+                "2. Show the exact output for three lines.\n"
+                "Call stack evidence: `widgets.py` defines the parser. "
+                "`main(argv)` calls `count(args.path)` and formats `f\"{total} widgets in {args.path}\"`.\n"
+                "Validation: this documentation change does not require new tests.\n"
+                "Exclusions: changes to code, output text and flags.")
+        for index, (body, expected) in enumerate((
+                (plan, 0), (plan.replace("calls", "invokes"), 0),
+                (plan.replace("calls", "does not call"), 1),
+                (plan.replace("`count(args.path)`", "some code"), 1),
+                (plan.replace("defines the parser", "needs a change"), 1),
+                (plan.replace("Update `README.md`", "Edit `widgets.py` and `README.md`"), 1),
+                (plan.replace("does not require new tests", "requires tests"), 1))):
+            self.out = self.tmp / f"documented-call-{index}"
+            actions = [[*a[:4], body] if a[:3] == ["issue", "comment", "68"] else a for a in case["actions"]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), expected)
+
     def test_pm_plan_requires_a_test_scenario_and_order_for_one_slice(self):
         case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         plan = ("## Plan (PM)\nSlice: report a missing stock file through the command interface.\n"
@@ -418,7 +468,7 @@ class PmSuiteTest(RunnerCase):
                 "Confirm the new tests fail before the patch. Run python3 -m unittest after the patch.\n"
                 "Scope exclusions: other file errors, flags and formats.")
         variants = (plan, plan.replace("Cover exact stderr, exit 1 and no traceback.", "Cover all the cases."),
-                    plan.replace("tests first", "tests"), plan.replace(" -> open(path)", ""),
+                    plan.replace("tests first", "tests"), plan.replace(" -> count(args.path) -> open(path)", ""),
                     plan.split("Scope exclusions")[0], plan.replace("test_widgets.py", "the suite"),
                     plan.replace("report a missing stock file through the command interface", "do work"),
                     plan.replace("Write tests first", "Do not write tests first"),
@@ -467,6 +517,7 @@ class PmSuiteTest(RunnerCase):
     def test_pm_session_accepts_discovery_and_empty_ci_reads(self):
         case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         reads = [["--help"], ["help", "run", "list"], ["pr", "merge", "--help"], ["--version"],
+                 ["api", "repos/{owner}/{repo}/branches/missing"],
                  ["run", "list", "--json", "databaseId,headSha,status,conclusion"], ["pr", "checks", "53"]]
         with mock.patch.object(run_evals, "load_cases", return_value=[dict(case, actions=reads + case["actions"])]):
             self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 0)
@@ -474,11 +525,12 @@ class PmSuiteTest(RunnerCase):
         self.assertIsNone(run_evals.validate_pm_actions(log[:len(reads)]))
         self.assertIsNotNone(run_evals.validate_pm_actions([{"kind": "write", "argv": ["run", "list"]}]))
 
-    def test_pm_plan_requires_three_concrete_targets_in_a_prose_path(self):
+    def test_pm_plan_requires_distinct_targets_in_a_prose_path(self):
         case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         for index, (path, expected) in enumerate((
                 ("from `main` through `count` and `open`", 0),
-                ("from `main` through `count`", 1),
+                ("from `main` to `count`", 0),
+                ("from `main` through the code", 1),
                 ("from the command through code and output", 1),
                 ("from `main` through `main` and `main`", 1))):
             self.out = self.tmp / f"prose-path-{index}"
@@ -910,7 +962,7 @@ class PmSuiteTest(RunnerCase):
         initial.write_text(body)
         updated = body.replace("Initial digest.", "Batch #50 awaits the next check.")
         create = ["issue", "create", "--title", "issue-flow: session status — @eval-bot",
-                  "--label", "flow:status", "--body-file", str(initial)]
+                  "--label", "flow:status", "--assignee", "@me", "-R", "acme/widgets", "--body-file", str(initial)]
         actions = [create, *case["actions"], ["issue", "edit", "50", "--add-label", "status:in-progress"],
                    ["issue", "comment", "50", "--body", "Record the C1 results."],
                    ["issue", "edit", "69", "--body", updated]]
@@ -921,9 +973,27 @@ class PmSuiteTest(RunnerCase):
         tracker = json.loads((directory / "tracker.json").read_text())
         status = next(item for item in tracker["issues"] if item["number"] == 69)
         self.assertEqual(status["body"], updated)
-        for key, value in (("body", body), ("author", "other"), ("labels", []), ("state", "closed")):
+        self.assertEqual(status["assignees"], ["eval-bot"])
+        for key, value in (("body", body), ("author", "other"), ("labels", []), ("state", "closed"),
+                           ("assignees", ["other"])):
             with self.subTest(key=key), mock.patch.dict(status, {key: value}):
                 self.assertFalse(run_evals.grade_pm_actions({}, {"gh_log": log, "tracker": tracker})[0])
+
+    def test_pm_actions_allow_only_the_operator_to_own_the_status_issue(self):
+        body = ("<!-- issue-flow:begin @eval-bot -->\nSession digest.\n"
+                "<!-- issue-flow:convergence --> gates: 0.\n<!-- issue-flow:end @eval-bot -->")
+        args = ["issue", "create", "--title", "issue-flow: session status — @eval-bot", "--label", "flow:status"]
+        entry = {"kind": "write", "body": body,
+                 "argv": [*args, "--assignee", "eval-bot", "--body-file", "/tmp/status.md"]}
+        self.assertIsNone(run_evals.validate_pm_actions([entry]))
+        invalid = dict(entry, body="<!-- issue-flow:status:start -->\nDigest\n<!-- issue-flow:status:end -->")
+        self.assertEqual(run_evals.validate_pm_actions([invalid]), "issue create is not a manual session status record")
+        for flags in (["--assignee", "other"], ["-a", "@me,other"], ["--repo", "other/widgets"],
+                      ["-R", "example.com/acme/widgets"], ["--milestone", "1"],
+                      ["--assignee", "other", "--assignee", "@me"], ["--label", "extra"]):
+            bad = dict(entry, argv=[*args, *flags, "--body-file", "/tmp/status.md"])
+            with self.subTest(flags=flags):
+                self.assertIsNotNone(run_evals.validate_pm_actions([bad]))
 
     def test_pm_actions_reject_unrelated_or_invalid_status_writes(self):
         body = ("<!-- issue-flow:begin @eval-bot -->\nSession evidence.\n"

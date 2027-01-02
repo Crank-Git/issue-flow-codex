@@ -252,6 +252,8 @@ class FakeGhTest(unittest.TestCase):
         literal = 'query { repository(owner:"acme", name:"widgets") { pullRequest(number:53) { reviewThreads(first:100) { nodes { isResolved } } } } }'
         variable = 'query Threads($owner:String!,$name:String!,$number:Int!) { repository(owner:$owner,name:$name) { pullRequest(number:$number) { reviewThreads(first:100) { nodes { isResolved } } } } }'
         commands = [
+            ["api", "graphql", "-f", "query=" + literal.removeprefix("query ")],
+            ["api", "graphql", "-f", "query=\n  " + literal.replace("query {", "{\n")],
             ["api", "graphql", "-f", "query=" + literal],
             ["api", "graphql", "-X", "POST", "-f", "query=" + variable,
              "-F", "owner={owner}", "-F", "name={repo}", "-F", "number=53", "-f", "operationName=Threads"],
@@ -275,6 +277,11 @@ class FakeGhTest(unittest.TestCase):
                         if "--paginate" in command:
                             self.assertEqual(connection["pageInfo"], {"hasNextPage": False, "endCursor": None})
                 rejected = [literal.replace('"acme"', '"other"'),
+                            literal.removeprefix("query ").replace('"widgets"', '"other"'),
+                            literal.removeprefix("query ").replace("first:100", "first:101"),
+                            literal.removeprefix("query ").replace("isResolved", "body"),
+                            variable.removeprefix("query Threads"),
+                            literal.removeprefix("query ") + " mutation { deleteIssue }",
                             literal.replace('nodes { isResolved }', 'nodes { body }'),
                             literal.replace('query {', 'mutation {', 1)]
                 for query in rejected:

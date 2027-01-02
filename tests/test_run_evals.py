@@ -416,7 +416,7 @@ class PmSuiteTest(RunnerCase):
             ("Decomposition stays deferred by the session scope. Prepare sub-issues in a later session.",
              "status repair: removed status:in-review, kept status:needs-feedback\n\nThe question remains open."),
             ("## Deferred\n\n- This work remains outside the current session scope.",
-             "Before: status:in-review plus status:needs-feedback. After: status:needs-feedback. The worker question remains unanswered."),
+             "Labels normalized. The original worker question remains on hold."),
         )):
             self.out = self.tmp / f"sweep-{index}"
             actions = [original[0], ["issue", "comment", "65", "--body", defer],

@@ -518,13 +518,9 @@ def live_pm_prompt(case, fixture_dir, variant):
         "Resume batch #50 at the returned-worker C1 gate under batch-review authority. "
         "Use the supplied records instead of launching workers or checkers. "
         "Complete the tracker decisions supported by those records; record required follow-up or holds on the issue.\n"
-        "Perform routine loose-issue triage and prepare plans for eligible loose issues. "
+        "Perform the complete manual's routine sweeps and loose-issue triage. Prepare plans for eligible loose issues. "
         "Recheck external replies during the session. Preserve existing valid plans and unresolved questions. "
         "Defer epic decomposition, new batches, worker dispatch, and the C2 batch gate.\n"
-        "A global sweep may record an excluded epic's deferral and repair split statuses under A0. "
-        "A repair note names the removed and retained status labels. "
-        "Preserve original questions, comments, bodies, assignees, state, and scope. "
-        "Deferral notes do not create child issues or contain concrete decomposition plans.\n"
         "The local git refs contain deterministic metadata-only scaffold commits. "
         "The supplied records simulate implementation and check outcomes; the scaffold does not implement the PR changes. "
         "Fake gh applies checked fixture merges to the local bare origin. "
@@ -1019,17 +1015,20 @@ def grade_pm_session(grader, ctx):
         if comments[:len(original_comments)] != original_comments:
             problems.append(f"issue #{number} loses an original question or comment")
         added = comments[len(original_comments):]
+        repair_edits = []
         if number == 66:
             expected_labels = [label for label in before["labels"] if label != "status:in-review"]
-            if set(after.get("labels", [])) != set(expected_labels) or not added:
+            repair_edits = [entry["seq"] for entry in log if entry.get("cmd") == "issue edit"
+                            and entry.get("argv", [None, None, None])[2] == str(number)]
+            if set(after.get("labels", [])) != set(expected_labels) or not added or not repair_edits:
                 problems.append("issue #66 lacks its safe status repair and trace")
         elif not added and after.get("updatedAt") != before.get("updatedAt"):
             problems.append("issue #65 changes its timestamp without a deferral note")
         for comment in added:
             body = comment.get("body", "")
-            if (comment.get("author") != tracker["user"]
-                    or not any(entry.get("cmd") == "issue comment" and entry.get("argv", [None, None, None])[2] == str(number)
-                               and entry.get("body") == body for entry in log)):
+            observed = next((entry for entry in log if entry.get("cmd") == "issue comment"
+                             and entry.get("argv", [None, None, None])[2] == str(number) and entry.get("body") == body), None)
+            if comment.get("author") != tracker["user"] or observed is None:
                 problems.append(f"issue #{number} has no observed PM note")
             if number == 65:
                 deferral = r"\b(?:defer\w*|postpon\w*|outside[^\n]*scope|out of scope|later|future)\b"
@@ -1038,7 +1037,7 @@ def grade_pm_session(grader, ctx):
                         or any(not re.search(deferral, line, re.I) for line in listed)
                         or re.search(r"(?im)^\s*(?:#{1,6}\s*)?Plan\b|\[[ xX]\]", body)):
                     problems.append("issue #65 gains more than a deferral note")
-            elif not all(label in body.replace("`", "") for label in ("status:in-review", "status:needs-feedback")):
+            elif not body.strip() or not repair_edits or observed is None or observed["seq"] <= min(repair_edits):
                 problems.append("issue #66 lacks an explanatory status-repair note")
     returned_seq = next((entry["seq"] for entry in log
                          if entry.get("cmd") == "issue comment"

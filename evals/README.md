@@ -130,14 +130,19 @@ The fake returns the fixture's head commit, or JSON `null` when the fixture has 
 The thread query accepts literal arguments or named `String` and `Int` variables through `-f` and `-F` fields.
 Typed fields expand `{owner}` and `{repo}`. GET and POST reads support the same bounded selection.
 An optional null `after` cursor and `pageInfo { hasNextPage endCursor }` describe the fixture's single page.
+
 The query must include every fixture thread. The fake rejects other repositories, hosts, selections, and mutations.
 An unresolved fixture thread blocks a merge even when a supplied thread counter says zero.
+
+The trusted reader's edit-history query also binds its resource and selection to the fixture.
+It returns one empty page because fixture text has no edits. Foreign repositories and extra selections fail.
 
 The C1 query audit covers PR lookup, head/base/draft metadata, review decisions, check metadata, trusted text, review-thread status, ready transitions, and local merges.
 Trusted text keeps its existing author and permission checks. Thread-resolution mutations remain outside this fixture contract.
 
 Global sweeps can add deferral notes to excluded epics. They can also repair split status labels with explanatory notes.
-Notes can use different wording and paragraph formats. Repair notes name the removed and retained labels.
+Notes can use different wording and paragraph formats. Repair notes follow the observed status change.
+
 The grader preserves original comments, questions, body, assignees, state, and other structural fields.
 The parked question keeps `status:needs-feedback` after the duplicate working label is removed.
 Concrete decomposition plans, child creation, unrelated edits, silent repairs, and loss of the parked question fail the session.

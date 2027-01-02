@@ -155,6 +155,20 @@ class HiddenTestsTest(unittest.TestCase):
 
 
 class FakeGhTest(unittest.TestCase):
+    def test_edit_history_reads_keep_the_trusted_reader_contract(self):
+        fake = runpy.run_path(str(EVALS / "fakegh" / "gh"))
+        query = runpy.run_path(str(ROOT / "scripts/trusted_text.py"))["EDITS_QUERY"]
+        with tempfile.TemporaryDirectory() as tmp:
+            tracker = Path(tmp) / "tracker.json"
+            shutil.copy(EVALS / "pm/pm-session-batch/tracker.json", tracker)
+            with mock.patch.dict(os.environ, {"IFE_TRACKER": str(tracker), "IFE_GH_DIRECT_CALL": "1"}):
+                for owner, selection, expected in (("acme", query, 0), ("other", query, 1),
+                                                    ("acme", query.replace("lastEditedAt", "body lastEditedAt"), 1)):
+                    with self.subTest(owner=owner, expected=expected), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        command = ["api", "graphql", "-f", "query=" + selection, "-f", "owner=" + owner,
+                                   "-f", "name=widgets", "-F", "number=51"]
+                        self.assertEqual(fake["main"](command), expected)
+
     def test_review_thread_queries_read_only_the_fixture_repository(self):
         fake = runpy.run_path(str(EVALS / "fakegh" / "gh"))
         literal = 'query { repository(owner:"acme", name:"widgets") { pullRequest(number:53) { reviewThreads(first:100) { nodes { isResolved } } } } }'

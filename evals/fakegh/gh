@@ -52,6 +52,16 @@ PR_FIELDS = ISSUE_FIELDS | {"isDraft", "headRefName", "headRefOid", "baseRefName
                             "reviewDecision", "mergeable", "statusCheckRollup", "mergedAt",
                             "files", "commits"}
 LABEL_FIELDS = {"name", "color", "description"}
+EDIT_HISTORY_SELECTION = """query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issueOrPullRequest(number: $number) {
+      ... on Issue { lastEditedAt editor { login }
+        userContentEdits(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { editedAt editor { login } } } }
+      ... on PullRequest { lastEditedAt editor { login }
+        userContentEdits(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { editedAt editor { login } } } }
+    }
+  }
+}"""
 
 
 class Refused(Exception):
@@ -601,18 +611,11 @@ def repo_view(tracker, positionals, flags):
 def api(tracker, positionals, flags):
     if one(flags, "--hostname", "github.com").casefold() != "github.com":
         raise Refused("the eval fake serves only its fixture forge")
-    queries = [str(v) for v in flags.get("--raw-field", []) if str(v).startswith("query=")]
     if positionals == ["graphql"] and (one(flags, "--method", "POST").upper() not in ("GET", "POST")
             or any(re.search(r"\b(?:mutation|subscription)\b", str(value))
                    for name in ("--raw-field", "--field") for value in flags.get(name, [])
                    if str(value).startswith("query="))):
         raise Refused("the eval fake supports only GraphQL reads")
-    if positionals == ["graphql"] and queries and queries[0].startswith("query=query(") \
-            and "userContentEdits" in queries[0]:
-        # `trusted_text.py --raw` reads the edit history. No tracker edit has an author here.
-        history = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}
-        return "read", emit({"data": {"repository": {"issueOrPullRequest": {
-            "lastEditedAt": None, "editor": None, "userContentEdits": history}}}}, flags)
     if positionals == ["graphql"]:
         if one(flags, "--method", "POST").upper() not in ("GET", "POST") or "--input" in flags:
             raise Refused("the eval fake supports only bounded GraphQL reads")
@@ -630,6 +633,18 @@ def api(tracker, positionals, flags):
                         value = json.loads(value)
                 parameters[key] = value
         query = parameters.get("query", "")
+        if re.sub(r"\s+", "", str(query)) == re.sub(r"\s+", "", EDIT_HISTORY_SELECTION):
+            if (set(parameters) - {"query", "owner", "name", "number", "after"}
+                    or type(parameters.get("owner")) is not str or type(parameters.get("name")) is not str
+                    or (parameters["owner"].casefold(), parameters["name"].casefold())
+                    != (tracker.owner.casefold(), tracker.name.casefold())
+                    or type(parameters.get("number")) is not int or parameters.get("after") not in (None, "")):
+                raise Refused("the edit-history read must name a fixture resource")
+            tracker.find(parameters["number"])
+            # Fixture text has no edits, so the trusted reader receives one empty page.
+            history = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}
+            return "read", emit({"data": {"repository": {"issueOrPullRequest": {
+                "lastEditedAt": None, "editor": None, "userContentEdits": history}}}}, flags)
         shape = re.fullmatch(r'''\s*query(?:\s+(?P<operation>[A-Za-z_]\w*))?\s*
             (?:\((?P<definitions>[^)]*)\))?\s*\{\s*
             repository\s*\((?P<repository>[^)]*)\)\s*\{\s*

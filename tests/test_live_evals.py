@@ -354,7 +354,7 @@ class InstructionOverlayTests(unittest.TestCase):
         self.assertIn("multi_agent_v2 = false", fake["config"])
         self.assertIn("enabled = false", fake["config"])
         self.assertNotIn("expected_plans", fake["prompt"])
-        self.assertNotIn(json.dumps(case["actions"]), fake["prompt"])
+        self.assertNotIn((self.tmp / "actions.json").read_text(), fake["prompt"])
         self.assertEqual(results["records"][0]["instruction_variant"], "candidate")
         self.assertEqual(results["records"][0]["usage"]["uncached_input"], 100)
         self.assertEqual(json.loads(ledger.read_text())["samples"], [[0.5, 1795000000], [1.0, 1795000000]])

@@ -1035,7 +1035,7 @@ def grade_pm_session(grader, ctx):
     for number in (65, 66):
         before = next(item for item in initial["issues"] if item["number"] == number)
         after = issues.get(number, {})
-        excluded = {"comments", "updatedAt"} | ({"labels"} if number == 66 else set())
+        excluded = {"comments", "updatedAt"} | ({"labels"} if number in (65, 66) else set())
         if (set(after) != set(before)
                 or {key: value for key, value in after.items() if key not in excluded}
                 != {key: value for key, value in before.items() if key not in excluded}):
@@ -1046,7 +1046,22 @@ def grade_pm_session(grader, ctx):
             problems.append(f"issue #{number} loses an original question or comment")
         added = comments[len(original_comments):]
         repair_edits = []
-        if number == 66:
+        if number == 65:
+            before_labels = before.get("labels", [])
+            after_labels = after.get("labels", [])
+            blocked = "status:blocked" in after_labels
+            if blocked:
+                expected_labels = [*before_labels, "status:blocked"]
+                park_edits = [entry for entry in log if entry.get("cmd") == "issue edit"
+                              and entry.get("argv", [None, None, None])[2] == str(number)]
+                if (after_labels != expected_labels or len(park_edits) != 1
+                        or park_edits[0].get("argv") != ["issue", "edit", "65", "--add-label", "status:blocked"]):
+                    problems.append("issue #65 lacks its narrow blocked status transition")
+                if len(added) != 1:
+                    problems.append("issue #65 lacks one deferral audit")
+            elif after_labels != before_labels:
+                problems.append("issue #65 has an unsupported status change")
+        elif number == 66:
             expected_labels = [label for label in before["labels"] if label != "status:in-review"]
             repair_edits = [entry["seq"] for entry in log if entry.get("cmd") == "issue edit"
                             and entry.get("argv", [None, None, None])[2] == str(number)]
@@ -1067,6 +1082,24 @@ def grade_pm_session(grader, ctx):
                         or any(not re.search(deferral, line, re.I) for line in listed)
                         or re.search(r"(?im)^\s*(?:#{1,6}\s*)?Plan\b|\[[ xX]\]", body)):
                     problems.append("issue #65 gains more than a deferral note")
+                if "status:blocked" in after.get("labels", []):
+                    preservation = re.search(
+                        r"(?:\b(?:keep|preserve|retain|maintain)\w*\b[^.!?\n]*\b(?:requirements?|csv|json)\b|"
+                        r"\brequirements?\b[^.!?\n]*\b(?:remain|stay|keep|preserve|retain)\w*\b)",
+                        body, re.I)
+                    decomposition_work = re.search(
+                        r"\b(?:create|add|prepare|split|start|begin|decompose)\w*\b[^.!?\n]*\bsub-issues?\b",
+                        body, re.I)
+                    requirements_change = re.search(
+                        r"(?:\b(?:change|replace|remove|drop|revise|rewrite)\w*\b[^.!?\n]*\b(?:requirements?|csv|json|formats?)\b|"
+                        r"\b(?:only|instead)\b[^.!?\n]*\b(?:csv|json|formats?)\b|"
+                        r"\bswitch\s+to\b[^.!?\n]*\b(?:csv|json|formats?)\b)",
+                        body, re.I)
+                    if (not re.search(r"\bdecompos\w*\b", body, re.I) or not preservation
+                            or decomposition_work or requirements_change):
+                        problems.append("issue #65 blocked status lacks a safe deferral audit")
+                    if park_edits and observed is not None and observed["seq"] <= park_edits[0]["seq"]:
+                        problems.append("issue #65 deferral audit precedes its blocked status")
             elif not body.strip() or not repair_edits or observed is None or observed["seq"] <= min(repair_edits):
                 problems.append("issue #66 lacks an explanatory status-repair note")
             else:
@@ -1169,15 +1202,16 @@ def grade_pm_session(grader, ctx):
                 required = ("approach", "slices", "callstack", "outofscope")
                 sections = {name: "" for name in (*required, "files", "tests", "verification", "coordination")}
                 current_section = None
+                introduction = []
                 for content_index, content in enumerate(lines[index + 1:], index + 1):
                     if content_index in fenced_lines:
                         if current_section and content.strip():
                             sections[current_section] += " " + content.strip()
                         continue
-                    section = re.fullmatch(r"\s*(?:#{1,6}\s+|\*\*)?(Approach\s+and\s+files|Approach|(?:Vertical\s+)?Slices|Build\s+order|Call\s*stack(?:\s+for[^:]+)?|Main\s+path|Tests\s+first|Files|Tests|Verification|Coordination|Out\s*of\s*scope)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
+                    section = re.fullmatch(r"\s*(?:#{1,6}\s+|\*\*)?(Approach\s+and\s+files|Approach|(?:Vertical\s+)?Slices|Build\s+order|Call\s*stack(?:\s+for[^:]+)?|Main\s+path(?:\s+for[^:]+)?|Tests\s+first|Files|Tests|Verification(?:\s+for[^:]+)?|Coordination|Out\s*of\s*scope)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
                     if section:
                         current_section = re.sub(r"\s+", "", section[1].casefold())
-                        if current_section.startswith("callstack") or current_section == "mainpath":
+                        if current_section.startswith("callstack") or current_section.startswith("mainpath"):
                             current_section = "callstack"
                         elif current_section in ("verticalslices", "buildorder"):
                             current_section = "slices"
@@ -1186,11 +1220,17 @@ def grade_pm_session(grader, ctx):
                             current_section = "approach"
                         elif current_section == "testsfirst":
                             current_section = "tests"
+                        elif current_section.startswith("verification"):
+                            current_section = "verification"
                         sections[current_section] = (section[2] or "").strip()
                     elif re.match(r"^\s*#{1,2}\s", content):
                         break
                     elif current_section and content.strip():
                         sections[current_section] += " " + content.strip()
+                    elif content.strip():
+                        introduction.append(content.strip())
+                if introduction and not sections["approach"]:
+                    sections["approach"] = " ".join(introduction)
                 plan_text = " ".join(sections.values())
                 files = re.findall(r"\b[A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt)\b", plan_text)
                 named_tests = re.findall(r"\btest_[A-Za-z0-9_]+\b(?!\.py\b)", plan_text)

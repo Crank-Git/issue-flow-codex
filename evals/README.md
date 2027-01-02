@@ -110,6 +110,11 @@ Evidence: [Codex harness fact 29](docs/specs/pages/codex-harness.md).
 The live PM task resumes the returned-worker gate for an existing batch. It also prepares loose issues without new worker launches.
 Existing `## Plan (PM)` comments remain valid. Extra sweeps remain valid.
 
+New plans can follow other prose in the same comment. They require an actual plan heading and concrete approach, slices, call stack, and scope content.
+The content names files and tests. Coordination is optional. Documentation-only plans can explain why no new test is required.
+Quoted examples, future promises, and placeholder-only plans do not satisfy this gate.
+Fenced content can supply file and test evidence inside a real plan. A fenced heading cannot start a plan or section.
+
 The synthetic checker record covers every criterion for one worker. The other worker stays on hold until an independent check is available.
 The fake tracker posts an external answer after the permitted merge. A later sweep must precede triage of that answer.
 The grader rejects a PM-written answer, an early triage, an unsupported merge, and missing checker evidence.
@@ -164,6 +169,11 @@ For this PM scaffold, fake `gh pr merge` creates a deterministic metadata-only s
 The fake refuses a source head without complete independent fixture evidence. It also requires the ready state and skip-CI squash form.
 The grader observes the changed ref, parent, and commit message. A normal local fetch and log show that merge.
 Other fake forge cases keep their tracker-only merge behavior.
+
+The PM merge accepts the documented subject and body form, including `--body-file` and `--match-head-commit`.
+The complete commit message must end with a skip-CI token. The sandbox commit retains the complete body.
+The `mergeCommit` query returns `null` before merge and the actual commit ID after merge.
+An offline contract test replays these manual forms once, with a combined answer and complete plan, without a model.
 
 | C1 requirement | Fixture evidence |
 |---|---|

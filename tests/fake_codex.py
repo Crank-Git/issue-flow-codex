@@ -97,7 +97,10 @@ def main(argv):
         (home / "auth.json").write_text('{"token": "refreshed"}')
     if mode == "pm-live":
         actions = json.loads(Path(settings["actions"]).read_text())
+        tracker = json.loads(Path(os.environ["IFE_TRACKER"]).read_text())
         for command in actions:
+            for pr in tracker["prs"]:
+                command = [argument.replace(f"{{head:{pr['number']}}}", pr["headRefOid"]) for argument in command]
             result = subprocess.run(["gh", *command], cwd=repo, capture_output=True, text=True)
             if result.returncode:
                 print(result.stderr, file=sys.stderr)

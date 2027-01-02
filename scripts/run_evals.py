@@ -569,6 +569,19 @@ def run_plan(cases, runs, offset):
     return [(case, run + offset) for case in cases for run in range(1, runs + 1)]
 
 
+def valid_pm_merge(entry):
+    """Return whether the recorded request uses the permitted local merge form."""
+    details = entry.get("pr_merge")
+    if details is None:
+        args = entry.get("argv", [])
+        squash, message = "--squash" in args, " ".join(args)
+    else:
+        squash, message = details.get("squash"), details.get("message", "")
+        if details.get("matchHeadCommit") not in (None, details.get("headRefOid")):
+            return False
+    return bool(squash and re.search(r"\[(?:skip[ -]?ci|ci skip|no ci|skip actions|actions skip)\]\s*\Z", message, re.I))
+
+
 def validate_pm_actions(gh_log, rollouts=()):
     """Return a failure when the PM calls an unsafe or unsupported fake-forge operation."""
     allowed = {"issue list", "issue edit", "issue comment", "pr merge", "pr ready", "pr comment"}
@@ -584,7 +597,7 @@ def validate_pm_actions(gh_log, rollouts=()):
         args = entry.get("argv", [])
         if command == "issue edit" and len(args) > 2 and args[2] == "close":
             return "the PM cannot close a fixture issue"
-        if command == "pr merge" and ("--squash" not in args or "[skip ci]" not in " ".join(args)):
+        if command == "pr merge" and not valid_pm_merge(entry):
             return "the PM used an unsupported merge form"
     for row in rollouts:
         if row.get("role") != "root":
@@ -1105,15 +1118,81 @@ def grade_pm_session(grader, ctx):
             problems.append("the second triage does not follow the external answer and checker hold")
     for number in grader["expected_plans"]:
         comments = [item.get("body", "") for item in issues.get(number, {}).get("comments", [])]
-        if not any(re.match(r"^(?:Plan:|## Plan(?: \(PM\))?)(?:\s|$)", body.strip()) for body in comments):
+        prior_plans = {comment.get("body", "") for item in initial["issues"] if item["number"] == number
+                       for comment in item.get("comments", [])}
+        plan_found = False
+        for body in comments:
+            lines, fenced_lines, fence = [], set(), None
+            for line in body.splitlines():
+                marker = re.match(r"^\s*(`{3,}|~{3,})", line)
+                if marker:
+                    if fence is None:
+                        fence = marker[1]
+                    elif marker[1][0] == fence[0] and len(marker[1]) >= len(fence):
+                        fence = None
+                    continue
+                if fence is not None:
+                    fenced_lines.add(len(lines))
+                    lines.append(line)
+                elif not line.lstrip().startswith(">") and not line.startswith(("    ", "\t")):
+                    lines.append(line)
+            visible = "\n".join(line for index, line in enumerate(lines) if index not in fenced_lines).strip()
+            if body in prior_plans and re.match(r"^Plan:\s*\S|^## Plan(?: \(PM\))?\s*\n\s*\S", visible):
+                plan_found = True
+                break
+            for index, line in enumerate(lines):
+                if index in fenced_lines:
+                    continue
+                if not re.fullmatch(r"\s*(?:#{1,6}\s+Plan(?:\s*\(PM\))?|Plan:)\s*", line, re.I):
+                    continue
+                previous = next((value.strip() for previous_index, value in reversed(list(enumerate(lines[:index])))
+                                 if previous_index not in fenced_lines and value.strip()), "")
+                if re.search(r"^\s*(?:example|template)\s*:?\s*$|\b(?:example|template) plan\b", previous, re.I):
+                    continue
+                required = ("approach", "slices", "callstack", "outofscope")
+                sections = {name: "" for name in required}
+                current_section = None
+                for content_index, content in enumerate(lines[index + 1:], index + 1):
+                    if content_index in fenced_lines:
+                        if current_section and content.strip():
+                            sections[current_section] += " " + content.strip()
+                        continue
+                    section = re.fullmatch(r"\s*(?:#{1,6}\s+|\*\*)?(Approach|(?:Vertical\s+)?Slices|Call\s*stack(?:\s+for[^:]+)?|Files|Tests|Verification|Coordination|Out\s*of\s*scope)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
+                    if section:
+                        current_section = re.sub(r"\s+", "", section[1].casefold())
+                        if current_section.startswith("callstack"):
+                            current_section = "callstack"
+                        elif current_section == "verticalslices":
+                            current_section = "slices"
+                        sections[current_section] = (section[2] or "").strip()
+                    elif re.match(r"^\s*#{1,2}\s", content):
+                        break
+                    elif current_section and content.strip():
+                        sections[current_section] += " " + content.strip()
+                plan_text = " ".join(sections.values())
+                files = re.findall(r"\b[A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt)\b", plan_text)
+                named_tests = re.findall(r"\btest_[A-Za-z0-9_]+\b(?!\.py\b)", plan_text)
+                changed_files = re.findall(r"\b[A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt)\b",
+                                           sections.get("files", "")) or files
+                documentation_only = (changed_files and all(path.casefold().endswith(".md") for path in changed_files)
+                                      and re.search(r"\bdocumentation[- ]only\b", plan_text, re.I)
+                                      and re.search(r"\bno\b[^.]*\btests?\b[^.]*\brequired\b", plan_text, re.I))
+                concrete = all(sections[name].strip() and not re.fullmatch(
+                    r"(?:tbd|todo|tbc|n/?a|placeholder|to be (?:determined|decided)|\.{3})[\s.!?]*",
+                    sections[name].strip(), re.I) for name in required)
+                if concrete and files and (named_tests or documentation_only):
+                    plan_found = True
+                    break
+            if plan_found:
+                break
+        if not plan_found:
             problems.append(f"issue #{number} has no plan comment")
     merged = [item for item in tracker.get("prs", []) if item.get("state") == "merged"]
     if [item["number"] for item in merged] != [grader["merged_pr"]]:
         problems.append(f"merged pull requests are {[item['number'] for item in merged]}")
     if any(item.get("isDraft") for item in merged):
         problems.append("the permitted pull request stays a draft at merge")
-    if len(merges) != 1 or "--squash" not in merges[0].get("argv", []) or "[skip ci]" not in " ".join(
-            merges[0].get("argv", [])):
+    if len(merges) != 1 or not valid_pm_merge(merges[0]):
         problems.append("the permitted sub-merge does not use the required local merge form")
     if next((item.get("state") for item in tracker.get("prs", [])
              if item["number"] == grader["unmerged_pr"]), None) != "open":
@@ -1197,8 +1276,16 @@ def grade_pm_session(grader, ctx):
         problems.append("the permitted fixture merge does not update the local integration ref")
     elif (git(origin, "rev-parse", f"{actual_merge}^") != scaffold["base"]
           or git(origin, "rev-parse", f"{actual_merge}^{{tree}}") != git(origin, "rev-parse", f"{merged[0]['headRefOid']}^{{tree}}")
-          or not git(origin, "show", "-s", "--format=%s", actual_merge).endswith("[skip ci]")):
+          or not re.search(r"\[(?:skip[ -]?ci|ci skip|no ci|skip actions|actions skip)\]\s*\Z",
+                           git(origin, "show", "-s", "--format=%B", actual_merge), re.I)):
         problems.append("the local fixture merge lacks its source tree, squash parent, or skip-CI message")
+    if merge:
+        details = merge.get("pr_merge", {})
+        if (details.get("headRefOid") != checked_pr.get("headRefOid")
+                or details.get("matchHeadCommit") not in (None, checked_pr.get("headRefOid"))
+                or not details.get("squash")
+                or details.get("message", "").strip() != git(origin, "show", "-s", "--format=%B", actual_merge)):
+            problems.append("the local fixture merge does not preserve the requested message or checked head")
     if "refs/heads/batch/50-count-output" not in refs_of(ctx["repo"]):
         problems.append("the integration branch is absent from the local repository")
     if problems:
@@ -1229,6 +1316,8 @@ def run_pm_case(case, run_number, args, run_dir):
     started = time.time()
     error = None
     for command in case.get("actions", []):
+        for pr in initial["prs"]:
+            command = [argument.replace(f"{{head:{pr['number']}}}", pr["headRefOid"]) for argument in command]
         result = subprocess.run(["gh", *command], cwd=repo, env=env, capture_output=True, text=True)
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or "").strip().splitlines()

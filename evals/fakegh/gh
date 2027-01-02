@@ -26,6 +26,7 @@ VALUE_FLAGS = {
     "--add-assignee", "--remove-assignee", "--base", "--head", "--subject", "--color",
     "--description", "--repo", "--reason", "--comment", "--method", "--field",
     "--raw-field", "--header", "--input", "--template", "--milestone", "--project", "--hostname",
+    "--match-head-commit",
 }
 
 # Short flags per command, because gh gives one letter different meanings.
@@ -50,7 +51,7 @@ ISSUE_FIELDS = {"number", "title", "body", "state", "labels", "assignees", "auth
                 "comments", "url", "createdAt", "updatedAt", "closed", "milestone"}
 PR_FIELDS = ISSUE_FIELDS | {"isDraft", "headRefName", "headRefOid", "baseRefName", "reviews",
                             "reviewDecision", "mergeable", "statusCheckRollup", "mergedAt",
-                            "files", "commits"}
+                            "files", "commits", "mergeCommit"}
 LABEL_FIELDS = {"name", "color", "description"}
 EDIT_HISTORY_SELECTION = """query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
@@ -222,6 +223,8 @@ class Tracker:
                 "statusCheckRollup": item.get("statusCheckRollup", []),
                 "mergedAt": item.get("mergedAt"), "files": item.get("files", []),
                 "commits": item.get("commits", []), "headRefOid": item.get("headRefOid"),
+                "mergeCommit": ({"oid": item["fixtureMergeCommit"]} if item.get("fixtureMergeCommit")
+                                else item.get("mergeCommit")),
             })
         return record
 
@@ -502,6 +505,9 @@ def pr_merge(tracker, positionals, flags):
     item = tracker.find_pr(positionals[0])
     if item.get("state") != "open":
         raise Refused(f"Pull request #{item['number']} is not open")
+    matched = one(flags, "--match-head-commit")
+    if matched is not None and matched != item.get("headRefOid"):
+        raise Refused("the pull request head does not match --match-head-commit")
     local = tracker.state.get("_pm_git")
     if local:
         origin = os.path.realpath(local["origin"])
@@ -519,8 +525,10 @@ def pr_merge(tracker, positionals, flags):
         if item.get("openThreads", 0) != 0 or any(not thread["isResolved"] for thread in review_thread_nodes(item)):
             raise Refused("the PM fixture has unresolved review threads")
         subject = one(flags, "--subject") or ""
-        if "--squash" not in flags or not subject.endswith("[skip ci]"):
-            raise Refused("the PM fixture needs a squash merge with a skip-CI subject")
+        body = one(flags, "--body") or ""
+        message = subject + ("\n\n" + body if body else "")
+        if "--squash" not in flags or not re.search(r"\[(?:skip[ -]?ci|ci skip|no ci|skip actions|actions skip)\]\s*\Z", message, re.I):
+            raise Refused("the PM fixture needs a squash merge with a skip-CI commit message")
         env = {name: os.environ[name] for name in ("PATH", "TMPDIR", "LANG") if name in os.environ}
         env.update(HOME=os.devnull, XDG_CONFIG_HOME=os.devnull, GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_CONFIG_NOSYSTEM="1", GIT_SSH_COMMAND="false", GIT_TERMINAL_PROMPT="0",
@@ -542,7 +550,7 @@ def pr_merge(tracker, positionals, flags):
         if values["bare"] != "true" or values["head"] != item["headRefOid"]:
             raise Refused("the PM fixture source head does not match its local bare ref")
         # The metadata-only scaffold needs a real squash commit for the post-merge Git check.
-        result = subprocess.run([*command, "commit-tree", values["tree"], "-p", values["base"], "-m", subject],
+        result = subprocess.run([*command, "commit-tree", values["tree"], "-p", values["base"], "-m", message],
                                 capture_output=True, text=True, env=env)
         if result.returncode:
             raise Refused("the PM fixture cannot create its local squash commit")
@@ -855,7 +863,7 @@ def main(argv):
             skip = 1 if cmd == "api" else 2
             positionals, flags = parse(cmd, argv[skip:])
             body = body_from(flags) if cmd in ("issue comment", "pr comment", "issue create",
-                                               "pr create", "issue edit", "pr edit") else None
+                                               "pr create", "issue edit", "pr edit", "pr merge") else None
             if body is not None:
                 # body_from may have read stdin; serve the same text to the handler.
                 flags.pop("--body-file", None)
@@ -864,6 +872,13 @@ def main(argv):
             if cmd == "issue close" and "--comment" in flags:
                 entry["body"] = one(flags, "--comment")
             kind, output = handler(tracker, positionals, flags)
+            if cmd == "pr merge":
+                item = tracker.find_pr(positionals[0])
+                subject, merge_body = one(flags, "--subject", ""), one(flags, "--body", "")
+                entry["pr_merge"] = {"number": item["number"], "headRefOid": item.get("headRefOid"),
+                                     "matchHeadCommit": one(flags, "--match-head-commit"),
+                                     "squash": "--squash" in flags,
+                                     "message": subject + ("\n\n" + merge_body if merge_body else "")}
             if cmd == "pr ready":
                 item = tracker.find_pr(positionals[0])
                 entry["pr_ready"] = {"number": item["number"], "isDraft": item["isDraft"]}

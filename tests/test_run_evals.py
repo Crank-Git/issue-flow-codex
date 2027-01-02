@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -409,6 +410,75 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_manual_forms_replay_without_a_model(self):
+        with mock.patch.object(run_evals, "run_codex", side_effect=AssertionError("a model must not run")):
+            code = self.run_suite("unused", "--keep", suite="pm", case="pm-session-batch")
+        record = self.results()[0]
+        try:
+            self.assertEqual(code, 0, record["graders"])
+            self.assertTrue(all(grade["passed"] for grade in record["graders"]))
+            sandbox = Path(record["sandbox"])
+            log = run_evals.read_jsonl(str(sandbox / "gh-log.jsonl"))
+            self.assertFalse(any(entry.get("kind") == "error" for entry in log))
+            merges = [entry for entry in log if entry.get("cmd") == "pr merge"]
+            self.assertEqual(len(merges), 1)
+            args = merges[0]["argv"]
+            self.assertEqual(args[args.index("--subject") + 1], "feat: add JSON count output (#53)")
+            self.assertEqual(args[args.index("--body") + 1], "[skip ci]")
+            tracker = json.loads((sandbox / "tracker.json").read_text())
+            pr = next(item for item in tracker["prs"] if item["number"] == 53)
+            self.assertEqual(args[args.index("--match-head-commit") + 1], pr["headRefOid"])
+            self.assertEqual(run_evals.git(str(sandbox / "origin.git"), "show", "-s", "--format=%B",
+                                          pr["fixtureMergeCommit"]), "feat: add JSON count output (#53)\n\n[skip ci]")
+            self.assertFalse(record["comparable"])
+        finally:
+            if record["sandbox"]:
+                shutil.rmtree(record["sandbox"])
+
+    def test_pm_plan_gate_rejects_mentions_quotes_and_incomplete_plans(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        full = next(action[-1] for action in source["actions"] if action[:3] == ["issue", "comment", "63"]
+                    and "## Plan (PM)" in action[-1])
+        plan = full[full.index("## Plan (PM)"):]
+        variants = ("I will post a ## Plan (PM) later.", "```markdown\n" + plan + "\n```",
+                    "\n".join("> " + line for line in plan.splitlines()), "Example:\n\n" + plan,
+                    plan.replace("## Plan (PM)", "## Future Plan (PM)"),
+                    "## Plan (PM)\n\nI will post the plan in a future session.",
+                    "Answer.\n\n## Plan (PM)\nApproach: TBD\nSlices: TBD\nCall stack: TBD\nFiles: widgets.py\nVerification: test_header in test_widgets.py\nCoordination: TBD\nOut of scope: TBD",
+                    re.sub(r"\b[\w./-]+\.(?:py|md)\b", "module", full),
+                    re.sub(r"\btest_[A-Za-z0-9_]+\b(?!\.py\b)", "header_check", full),
+                    "Answer summary.\n\n## Plan (PM)\n\nApproach: skip the header.")
+        for index, body in enumerate(variants):
+            self.out = self.tmp / f"invalid-plan-{index}"
+            actions = [[*action[:4], body] if action[:3] == ["issue", "comment", "63"] and "## Plan" in action[-1]
+                       else action for action in source["actions"]]
+            with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+
+    def test_pm_plan_accepts_required_contents_without_optional_sections(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        actions = []
+        for action in source["actions"]:
+            if action[:3] == ["issue", "comment", "63"] and "## Plan (PM)" in action[-1]:
+                action = [*action[:4], re.sub(r"(?m)^(?:Coordination|Verification):[^\n]*\n?", "", action[-1])]
+            actions.append(action)
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 0)
+
+    def test_pm_plan_accepts_fenced_files_and_test_commands(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        actions = []
+        for action in source["actions"]:
+            if action[:3] == ["issue", "comment", "63"] and "## Plan (PM)" in action[-1]:
+                body = re.sub(r"\b[\w./-]+\.(?:py|md)\b", "module", action[-1])
+                body = re.sub(r"\btest_[A-Za-z0-9_]+\b", "header_check", body)
+                evidence = ("Files:\n```text\nwidgets.py\ntest_widgets.py\n```\n\n"
+                            "Tests:\n```bash\npython3 -m unittest test_widgets.WidgetTest.test_count_skips_exact_sku_header\n```\n\n")
+                action = [*action[:4], body.replace("Out of scope:", evidence + "Out of scope:")]
+            actions.append(action)
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 0)
+
     def test_pm_sweep_accepts_deferral_notes_and_safe_status_repair(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         original = [action for action in source["actions"] if action[2:3] not in (["65"], ["66"])]

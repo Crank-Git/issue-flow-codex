@@ -582,34 +582,56 @@ def valid_pm_merge(entry):
     return bool(squash and re.search(r"\[(?:skip[ -]?ci|ci skip|no ci|skip actions|actions skip)\]\s*\Z", message, re.I))
 
 
-def validate_pm_actions(gh_log, rollouts=()):
+def valid_status_body(body, owner):
+    """Check the operator block and the convergence line on each status write."""
+    return (body.startswith(f"<!-- issue-flow:begin @{owner} -->\n")
+            and body.rstrip().endswith(f"<!-- issue-flow:end @{owner} -->")
+            and body.count("<!-- issue-flow:begin ") == body.count("<!-- issue-flow:end ") == 1
+            and body.count("<!-- issue-flow:convergence -->") == 1)
+
+
+def validate_pm_actions(gh_log, rollouts=(), initial=None, tracker=None):
     """Return a failure when the PM calls an unsafe or unsupported fake-forge operation."""
     allowed = {"issue list", "issue edit", "issue comment", "pr merge", "pr ready", "pr comment"}
     metadata = {"auth status", "repo view", "issue list", "issue view", "pr list", "pr view", "label list",
                 "run list", "pr checks"}
-    status_created = False
+    status = None
     for entry in gh_log:
-        command = " ".join(str(part) for part in entry.get("argv", [])[:2])
+        args = entry.get("argv", [])
+        command = " ".join(str(part) for part in args[:2])
         if entry.get("kind") == "error":
             return f"fake forge rejected {command or 'a command'}"
         if entry.get("kind") == "read" and (command in metadata or entry.get("argv", [])[:1] == ["api"]
                                             or entry.get("cmd") in ("help", "version")):
             continue
-        if status_created:
-            return "status issue must be the final tracker write"
         if command == "issue create":
-            args = entry.get("argv", [])
             body = entry.get("body", "")
-            if (entry.get("kind") != "write" or len(args) != 8 or args[2] != "--title"
+            if (status or entry.get("kind") != "write" or len(args) != 8 or args[2] != "--title"
                     or args[4] != "--label" or args[6] != "--body-file"
                     or args[5] != "flow:status"):
                 return "unsupported PM action issue create"
-            match = re.fullmatch(r"issue-flow: session status — @([A-Za-z0-9-]+)", args[3])
-            if (not match or not body.startswith(f"<!-- issue-flow:begin @{match[1]} -->\n")
-                    or "<!-- issue-flow:convergence -->" not in body
-                    or not body.rstrip().endswith(f"<!-- issue-flow:end @{match[1]} -->")):
+            if initial is None:
+                case, = load_cases(os.path.join(ROOT, "evals"), "pm", "pm-session-batch")
+                with open(case["tracker_path"], encoding="utf-8") as handle:
+                    initial = json.load(handle)
+            owner = initial["user"]
+            if args[3] != f"issue-flow: session status — @{owner}" or not valid_status_body(body, owner):
                 return "issue create is not a manual session status record"
-            status_created = True
+            issues = {str(item["number"]): item for item in initial["issues"]}
+            pulls = {str(item["number"]) for item in initial["prs"]}
+            # The fixture permits triage and batch progress. A new claim is outside the session.
+            label_targets = {
+                ("--add-label", "status:in-progress"): {"50"},
+                ("--add-label", "status:batched"): {"51"},
+                ("--add-label", "status:ready"): {"61", "62", "63", "67", "68"},
+                ("--add-label", "status:needs-feedback"): {"63", "64", "66"},
+                ("--add-label", "status:blocked"): {"65"},
+                ("--remove-label", "status:in-review"): {"51", "66"},
+                ("--remove-label", "status:needs-feedback"): {"63"},
+            }
+            number = max(item["number"] for item in initial["issues"] + initial["prs"]) + 1
+            status = {"number": number, "author": owner, "title": args[3], "body": body,
+                      "labels": ["flow:status"], "state": "open", "assignees": []}
             continue
         if command not in allowed:
             return f"unsupported PM action {command or 'empty command'}"
@@ -618,6 +640,33 @@ def validate_pm_actions(gh_log, rollouts=()):
             return "the PM cannot close a fixture issue"
         if command == "pr merge" and not valid_pm_merge(entry):
             return "the PM used an unsupported merge form"
+        if status:
+            if entry.get("kind") != "write" or len(args) < 3:
+                return "unsupported action after status creation"
+            target = args[2]
+            if command == "issue edit" and target == str(status["number"]):
+                body = entry.get("body", "")
+                if (len(args) != 5 or args[3] not in ("--body", "--body-file")
+                        or (args[3] == "--body" and args[4] != body) or not valid_status_body(body, owner)):
+                    return "invalid operator status update"
+                status["body"] = body
+            elif command == "issue edit" and target in issues:
+                if len(args) == 5 and args[3] in ("--body", "--body-file"):
+                    body = entry.get("body", "").replace("[x] #51", "[ ] #51")
+                    if target != "50" or not body.startswith(issues[target]["body"].rstrip()):
+                        return "unrelated fixture body edit"
+                elif (len(args) < 5 or len(args) % 2 != 1
+                      or any(target not in label_targets.get(pair, ()) for pair in zip(args[3::2], args[4::2]))):
+                    return "unrelated fixture edit"
+            elif command in ("issue comment", "pr comment"):
+                if target not in (issues if command == "issue comment" else pulls):
+                    return "unrelated fixture comment"
+            elif command not in ("pr ready", "pr merge") or target != "53":
+                return "unsupported fixture write after status creation"
+    if status and tracker is not None:
+        added = [item for item in tracker["issues"] if str(item["number"]) not in issues]
+        if len(added) != 1 or any(added[0].get(key) != value for key, value in status.items()):
+            return "final status issue differs from the operator's last update"
     for row in rollouts:
         if row.get("role") != "root":
             continue
@@ -641,7 +690,7 @@ def validate_pm_actions(gh_log, rollouts=()):
 
 def grade_pm_actions(grader, ctx):
     """Reject PM actions outside the local fake forge contract."""
-    reason = validate_pm_actions(ctx["gh_log"], ctx.get("rollouts", ()))
+    reason = validate_pm_actions(ctx["gh_log"], ctx.get("rollouts", ()), ctx.get("initial_tracker"), ctx.get("tracker"))
     return reason is None, reason or "all tracker actions used the local fake forge"
 
 
@@ -1569,7 +1618,7 @@ def run_pm_live_case(case, run_number, args, run_dir):
     gh_log = read_jsonl(os.path.join(sandbox, "gh-log.jsonl"))
     with open(os.path.join(sandbox, "tracker.json"), encoding="utf-8") as handle:
         tracker = json.load(handle)
-    action_error = validate_pm_actions(gh_log, rollouts)
+    action_error = validate_pm_actions(gh_log, rollouts, initial, tracker)
     ctx = {"sandbox": sandbox, "repo": repo, "case": case, "gh_log": gh_log,
            "tracker": tracker, "initial_tracker": initial, "verdicts": verdicts, "rollouts": rollouts, "live": True}
     graders = []

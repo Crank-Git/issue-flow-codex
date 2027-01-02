@@ -901,17 +901,62 @@ class PmSuiteTest(RunnerCase):
                      "--label", "status:ready", "--body", "unrelated"], "body": "unrelated", "kind": "write"}
         self.assertIn("unsupported PM action", run_evals.validate_pm_actions([unrelated]))
 
-    def test_pm_actions_reject_mutation_after_status_issue_create(self):
+    def test_pm_actions_allow_milestones_after_status_issue_create(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        body = ("<!-- issue-flow:begin @eval-bot -->\nInitial digest.\n"
+                "<!-- issue-flow:convergence --> gates: 0.\n"
+                "<!-- issue-flow:end @eval-bot -->\n")
+        initial = self.tmp / "status.md"
+        initial.write_text(body)
+        updated = body.replace("Initial digest.", "Batch #50 awaits the next check.")
+        create = ["issue", "create", "--title", "issue-flow: session status — @eval-bot",
+                  "--label", "flow:status", "--body-file", str(initial)]
+        actions = [create, *case["actions"], ["issue", "edit", "50", "--add-label", "status:in-progress"],
+                   ["issue", "comment", "50", "--body", "Record the C1 results."],
+                   ["issue", "edit", "69", "--body", updated]]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 0)
+        directory = self.out / "pm-session-batch/run-1"
+        log = run_evals.read_jsonl(str(directory / "gh-log.jsonl"))
+        tracker = json.loads((directory / "tracker.json").read_text())
+        status = next(item for item in tracker["issues"] if item["number"] == 69)
+        self.assertEqual(status["body"], updated)
+        for key, value in (("body", body), ("author", "other"), ("labels", []), ("state", "closed")):
+            with self.subTest(key=key), mock.patch.dict(status, {key: value}):
+                self.assertFalse(run_evals.grade_pm_actions({}, {"gh_log": log, "tracker": tracker})[0])
+
+    def test_pm_actions_reject_unrelated_or_invalid_status_writes(self):
         body = ("<!-- issue-flow:begin @eval-bot -->\nSession evidence.\n"
                 "<!-- issue-flow:convergence --> gates: 0.\n"
                 "<!-- issue-flow:end @eval-bot -->\n")
         status = {"cmd": "issue create", "argv": ["issue", "create", "--title",
                   "issue-flow: session status — @eval-bot", "--label", "flow:status",
                   "--body-file", "/tmp/status.md"], "body": body, "kind": "write"}
-        mutation = {"cmd": "issue edit", "argv": ["issue", "edit", "69", "--body", "changed"],
-                    "body": "changed", "kind": "write"}
-        self.assertIn("status issue must be the final tracker write",
-                      run_evals.validate_pm_actions([status, mutation]))
+        updated = body.replace("Session evidence.", "Updated digest.")
+        edit = {"cmd": "issue edit", "argv": ["issue", "edit", "69", "--body", updated],
+                "body": updated, "kind": "write"}
+        self.assertIsNone(run_evals.validate_pm_actions([status, edit]))
+        for text in ("changed", updated.replace("eval-bot", "other"),
+                     updated.replace("<!-- issue-flow:convergence -->", ""), updated + "outside"):
+            bad = dict(edit, argv=[*edit["argv"][:-1], text], body=text)
+            with self.subTest(text=text):
+                self.assertIsNotNone(run_evals.validate_pm_actions([status, bad, edit]))
+        for args in (["issue", "edit", "69", "--add-label", "status:ready"],
+                     ["issue", "edit", "50", "69", "--body", "changed"],
+                     ["issue", "edit", "61", "--body", "changed"],
+                     ["issue", "edit", "50", "--title", "changed"],
+                     ["issue", "edit", "50", "--add-label", "status:blocked"],
+                     ["issue", "edit", "61", "--add-label", "status:in-progress"],
+                     ["issue", "edit", "67", "--remove-label", "status:ready"],
+                     ["issue", "edit", "50", "--body", "changed"],
+                     ["issue", "comment", "99", "--body", "changed"],
+                     ["issue", "close", "51"], ["pr", "ready", "54"]):
+            with self.subTest(args=args):
+                self.assertIsNotNone(run_evals.validate_pm_actions([status, {"kind": "write", "argv": args}]))
+        self.assertIsNotNone(run_evals.validate_pm_actions([status, status]))
+        foreign = dict(status, argv=[s.replace("eval-bot", "other") for s in status["argv"]],
+                       body=body.replace("eval-bot", "other"))
+        self.assertIsNotNone(run_evals.validate_pm_actions([foreign]))
 
     def test_pm_actions_accept_read_only_checks_after_status_issue_create(self):
         body = ("<!-- issue-flow:begin @eval-bot -->\nSession evidence.\n"

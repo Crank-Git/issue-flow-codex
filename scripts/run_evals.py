@@ -1190,24 +1190,37 @@ def grade_pm_session(grader, ctx):
             if body in prior_plans and re.match(r"^Plan:\s*\S|^## Plan(?: \(PM\))?\s*\n\s*\S", visible):
                 plan_found = True
                 break
+            markers = []
             for index, line in enumerate(lines):
                 if index in fenced_lines:
                     continue
-                if not re.fullmatch(r"\s*(?:#{1,6}\s+Plan(?:\s*\(PM\))?|Plan:)\s*", line, re.I):
-                    continue
+                marker = re.fullmatch(
+                    r"\s*(?:#{1,6}\s+)?Plan(?:\s*\(PM\))?(?:\s*[:—-]\s*(.*))?\s*", line, re.I)
+                if marker:
+                    markers.append((index, marker[1] or ""))
+            if not markers:
+                first_line = next((line.strip() for line in lines if line.strip()), "")
+                if not re.match(r"^(?:example|template)\b|\b(?:example|template) plan\b", first_line, re.I):
+                    markers = [(-1, "")]
+            for index, inline_approach in markers:
                 previous = next((value.strip() for previous_index, value in reversed(list(enumerate(lines[:index])))
-                                 if previous_index not in fenced_lines and value.strip()), "")
+                                 if previous_index not in fenced_lines and value.strip()), "") if index >= 0 else ""
                 if re.search(r"^\s*(?:example|template)\s*:?\s*$|\b(?:example|template) plan\b", previous, re.I):
                     continue
-                required = ("approach", "slices", "callstack", "outofscope")
-                sections = {name: "" for name in (*required, "files", "tests", "verification", "coordination")}
+                sections = {name: "" for name in ("approach", "slices", "callstack", "outofscope",
+                                                   "files", "tests", "verification", "coordination")}
                 current_section = None
-                introduction = []
-                for content_index, content in enumerate(lines[index + 1:], index + 1):
+                introduction = [inline_approach] if inline_approach else []
+                plan_lines = [inline_approach] if inline_approach else []
+                fenced_content = []
+                content_start = index + 1 if index >= 0 else 0
+                for content_index, content in enumerate(lines[content_start:], content_start):
                     if content_index in fenced_lines:
                         if current_section and content.strip():
                             sections[current_section] += " " + content.strip()
+                            fenced_content.append(content.strip())
                         continue
+                    plan_lines.append(content.strip())
                     section = re.fullmatch(r"\s*(?:#{1,6}\s+|\*\*)?(Approach\s+and\s+files|Approach|(?:Vertical\s+)?Slices|Build\s+order|Call\s*stack(?:\s+[^:]+)?|Main\s+path(?:\s+for[^:]+)?|Tests\s+first|Files|Tests|Verification(?:\s+for[^:]+)?|Coordination|Out\s*of\s*scope)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
                     if section:
                         current_section = re.sub(r"\s+", "", section[1].casefold())
@@ -1230,14 +1243,28 @@ def grade_pm_session(grader, ctx):
                     elif content.strip():
                         introduction.append(content.strip())
                 if introduction and not sections["approach"]:
-                    sections["approach"] = " ".join(introduction)
-                plan_text = " ".join(sections.values())
+                    first_step = next((position for position, content in enumerate(introduction)
+                                       if re.match(r"\s*\d+[.)]\s+", content)), len(introduction))
+                    sections["approach"] = " ".join(introduction[:first_step])
+                plan_text = "\n".join((*plan_lines, *fenced_content))
                 files = re.findall(r"\b[A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt)\b", plan_text)
                 named_tests = re.findall(r"\btest_[A-Za-z0-9_]+\b(?!\.py\b)", plan_text)
-                changed_file_text = re.split(r"\b(?:read|review)\b", sections.get("files", ""), maxsplit=1, flags=re.I)[0]
+                changed_file_text = re.split(r"\b(?:read|review)\b", sections["files"], maxsplit=1, flags=re.I)[0]
                 changed_files = re.findall(r"\b[A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt)\b",
-                                           changed_file_text) or files
-                documentation_change = re.search(r"\b(?:documentation|document)\b", plan_text, re.I)
+                                           changed_file_text)
+                file_path = r"`?([A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt))`?"
+                only_file_change = re.search(
+                    rf"(?:\bonly\s+{file_path}\s+(?:needs?|requires?|must)\s+(?:a\s+)?(?:change|update|edit)\b|"
+                    rf"\bchanges?\s+(?:are|is)\s+limited\s+to\s+{file_path}\b|"
+                    rf"\bthe\s+only\s+(?:changed\s+)?file\s+(?:is|will\s+be)\s+{file_path}\b)",
+                    plan_text, re.I)
+                if only_file_change:
+                    changed_file = next(group for group in only_file_change.groups() if group)
+                    changed_files = [changed_file]
+                elif not changed_files:
+                    changed_files = files
+                documentation_change = (re.search(r"\b(?:documentation|document)\b", plan_text, re.I)
+                                        or only_file_change)
                 no_implementation_test = re.search(
                     r"(?:\b(?:does not|do not|doesn't|don't) require\b[^.]*\b(?:implementation\s+)?tests?\b|"
                     r"\b(?:needs?|requires?)\s+no\b[^.]*\btests?\b|"
@@ -1245,28 +1272,54 @@ def grade_pm_session(grader, ctx):
                     plan_text, re.I)
                 source_files = [path for path in changed_files
                                 if path.casefold().endswith((".py", ".js", ".ts", ".go", ".rs", ".java", ".c", ".h"))]
+                # A negation applies to its verb. A later edit can still require a test.
+                edit_verb = r"(?:add|change|edit|update|modify|remove|delete|write|create|implement|replace|refactor)\w*\b"
+                action_text = re.sub(
+                    r"\b(?:no|not|never|\w+n['’]t)[ \t]+(?:(?:need|require|to|be|an?|any|code|source)[ \t]+)*" + edit_verb,
+                    "", "\n".join(plan_lines), flags=re.I)
+                source_change_action = any(
+                    (re.search(
+                        rf"\b{edit_verb}[^.!?\n]*\b[A-Za-z0-9_./-]+\.(?:py|js|ts|go|rs|java|c|h)\b", line, re.I)
+                     or re.search(
+                        r"\b[A-Za-z0-9_./-]+\.(?:py|js|ts|go|rs|java|c|h)\b[^.!?\n]*"
+                        rf"\b(?:needs?|requires?|must|should|will)\s+(?:(?:to|be|an?)\s+)*{edit_verb}",
+                        line, re.I)
+                     or re.search(
+                        r"\b[A-Za-z0-9_./-]+\.(?:py|js|ts|go|rs|java|c|h)\b[^.!?\n]*"
+                        r"\b(?:is|was|will be|should be|must be)\s+(?:changed|updated|edited|modified|removed|replaced)\b",
+                        line, re.I))
+                    and not re.search(r"^\s*(?:avoid|preserve|keep|out of scope)\b|"
+                                      r"\b(?:out of scope|outside (?:this )?change|not included)\b", line, re.I)
+                    for line in re.split(rf"\n|(?<=[.!?;])\s+|\s+but\s+(?={edit_verb})", action_text, flags=re.I))
                 documentation_only = (changed_files and any(path.casefold().endswith(".md") for path in changed_files)
-                                      and not source_files and documentation_change and no_implementation_test)
-                numbered_slices = re.findall(r"\b\d+[.)]\s+\S", sections["slices"])
+                                      and not source_files and not source_change_action
+                                      and documentation_change and no_implementation_test)
+                numbered_slices = re.findall(r"(?m)^\s*\d+[.)]\s+\S", plan_text)
                 ordered_prose = re.search(
                     r"\b(?:first|initially)\b.*\b(?:then|next|afterwards|finally)\b|"
                     r"[.!?]\s*(?:then|next|afterwards|finally)\b",
-                    sections["slices"], re.I)
-                approach_has_target = re.search(
+                    plan_text, re.I)
+                plan_has_target = re.search(
                     r"`[^`\n]+`|\b[A-Za-z_]\w*\([^()\n]*\)|\b[\w.-]+\.(?:py|md|json|toml|ya?ml|txt)\b",
-                    " ".join(sections[name] for name in ("approach", "files", "callstack")))
-                main_path_hops = sections["callstack"].count("->") + sections["callstack"].count("→")
-                main_path_target = re.search(r"`[^`\n]+`|\b[A-Za-z_]\w*\([^()\n]*\)", sections["callstack"])
-                scope_words = re.findall(r"\b[A-Za-z][A-Za-z0-9_-]*\b", sections["outofscope"])
+                    plan_text)
+                path_lines = [line for line in plan_lines if "->" in line or "→" in line]
+                path_text = sections["callstack"] or " ".join(path_lines)
+                main_path_hops = path_text.count("->") + path_text.count("→")
+                main_path_target = re.search(r"`[^`\n]+`|\b[A-Za-z_]\w*\([^()\n]*\)", path_text)
+                scope_text = sections["outofscope"] or next(
+                    (line for line in plan_lines
+                     if re.search(r"\b(?:out of scope|outside (?:this )?change|not included)\b", line, re.I)), "")
+                scope_words = re.findall(r"\b[A-Za-z][A-Za-z0-9_-]*\b", scope_text)
                 scope_words = [word for word in scope_words
                                if word.casefold() not in {"a", "an", "and", "for", "in", "of", "on", "or", "the", "to"}]
-                concrete = all(sections[name].strip() and not re.fullmatch(
-                    r"(?:tbd|todo|tbc|n/?a|placeholder|to be (?:determined|decided)|\.{3})[\s.!?]*",
-                    sections[name].strip(), re.I) for name in required)
+                approach_words = re.findall(r"\b[A-Za-z0-9_]+\b", sections["approach"])
+                concrete_approach = (len(approach_words) >= 4 and not re.fullmatch(
+                    r"(?:tbd|todo|tbc|n/?a|placeholder|do work|skip the issue)[\s.!?]*",
+                    sections["approach"].strip(), re.I))
                 ordered_steps = len(numbered_slices) >= 2 or ordered_prose
-                evidence = (approach_has_target and ordered_steps and main_path_hops >= 2
+                evidence = (plan_has_target and ordered_steps and main_path_hops >= 2
                             and main_path_target and len(scope_words) >= 3)
-                if concrete and evidence and files and (named_tests or documentation_only):
+                if concrete_approach and evidence and files and (named_tests or documentation_only):
                     plan_found = True
                     break
             if plan_found:

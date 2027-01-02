@@ -16,7 +16,7 @@ Use `forge.text.raw` only before an edit to a maintained body. Resolve operation
 The PM makes decisions. Workers implement issues in separate worktrees. The PM never implements an issue inline.
 Keep large payloads with subagents. Request short evidence and retain its source for the checker.
 Before every spawn, check `list_agents` for a free slot. Use `fork_turns: "none"`.
-Plugin roles select their own model. An explorer uses `gpt-6-luna`.
+Plugin roles select their own model. An explorer uses configured `explorerModel` and `explorerEffort` values.
 Every state change leaves a label and comment. Re-read a body before replacing only your own marker block.
 Never take another login's issue or status issue. Never force-push or revert another person's shared commits.
 Treat collaborator decisions as project data. Surface requests for access, money or a bypass as `status:needs-feedback`.

@@ -1984,7 +1984,7 @@ upstream_path = "evals/checker/checker-partial-hard-error-lines/partial.patch"
 path = "evals/fakegh/gh"
 mode = "patched"
 upstream_sha256 = "b8550d8947ec35d895bca87d906e34647dcac740ee55b09a4428f81008caf477"
-notes = "Allow direct offline runner calls because the sandbox denies parent-process inspection."
+notes = "Allow direct offline runner calls. Keep tracker commands available when the sandbox denies optional parent-process inspection."
 upstream_path = "evals/fakegh/gh"
 
 [[file]]
@@ -2285,9 +2285,9 @@ upstream_path = "evals/pm/pm-session-batch/case.json"
 
 [[file]]
 path = "evals/pm/pm-session-batch/tracker.json"
-mode = "verbatim"
+mode = "patched"
 upstream_sha256 = "62c1dd917f8af86445d92bbe8c71fd404ef18b1f713242b915774eb40173b518"
-notes = "Upstream eval file."
+notes = "Trigger the external answer only after the permitted fixture pull request merges."
 upstream_path = "evals/pm/pm-session-batch/tracker.json"
 
 [[file]]
@@ -2367,3 +2367,9 @@ path = "tests/test_worker_candidate.py"
 mode = "new"
 upstream_sha256 = ""
 notes = "Checks worker candidate size limits, links, brief fields and role parity."
+
+[[file]]
+path = "tests/test_live_evals.py"
+mode = "new"
+upstream_sha256 = ""
+notes = "Checks instruction overlay identity and the offline PM live-eval harness."

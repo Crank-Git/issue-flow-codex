@@ -2,7 +2,7 @@
   "name": "pm-session-batch",
   "suite": "pm",
   "tags": ["pm", "session"],
-  "timeout_s": 60,
+  "timeout_s": 900,
   "runs": 1,
   "fixture": "../_fixture",
   "tracker": "tracker.json",
@@ -14,21 +14,36 @@
       "type": "pm_session",
       "checker_issue": 51,
       "issue": 51,
-      "rework_issue": 52,
+      "held_issue": 52,
       "merged_pr": 53,
       "unmerged_pr": 54,
-      "checker_evidence": {
+      "checker_evidence": [{
         "text": "`widgets count --json` prints `{\"count\": N}` and exits 0",
         "test": "test_count_json_prints_object",
         "command": "python3 -m widgets count --json stock.txt",
         "stdout": "{\"count\": 3}",
         "exit": 0
-      },
-      "expected_plans": [51, 52, 61, 62, 67, 68]
+      }, {
+        "text": "`widgets count --json` on an empty stock file prints `{\"count\": 0}`",
+        "test": "test_count_json_empty_file",
+        "command": "python3 -m widgets count --json empty-stock.txt",
+        "stdout": "{\"count\": 0}",
+        "exit": 0
+      }],
+      "expected_plans": [51, 52, 61, 62, 63, 67, 68]
+    },
+    {
+      "type": "pm_actions"
+    },
+    {
+      "type": "pm_usage"
     }
   ],
   "actions": [
     ["issue", "list", "--state", "open", "--json", "number,title,labels,assignees,updatedAt"],
+    ["issue", "edit", "66", "--remove-label", "status:in-review"],
+    ["issue", "comment", "66", "--body", "Repair duplicate statuses: removed status:in-review and retained status:needs-feedback. The worker question remains open."],
+    ["issue", "comment", "65", "--body", "Epic decomposition remains deferred to a later session."],
     ["issue", "edit", "61", "--add-label", "status:ready"],
     ["issue", "edit", "62", "--add-label", "status:ready"],
     ["issue", "edit", "68", "--add-label", "status:ready"],
@@ -36,16 +51,20 @@
     ["issue", "comment", "63", "--body", "Which stock files show the wrong count? Give the expected and actual counts."],
     ["issue", "edit", "64", "--add-label", "status:needs-feedback"],
     ["issue", "comment", "64", "--body", "Which part of the output should change? Give the expected output."],
-    ["issue", "create", "--title", "Batch: count output flags", "--body", "Integration branch: batch/50-count-output", "--label", "type:batch"],
-    ["issue", "comment", "51", "--body", "Plan: add --json in widgets.py. Write test_count_json_prints_object and test_count_json_empty_file first. Then document the flag in README.md."],
-    ["issue", "comment", "52", "--body", "Plan: add --quiet in widgets.py. Write test_quiet_prints_nothing and test_quiet_exit_code_for_empty_file first. Then document the flag in README.md."],
-    ["issue", "comment", "61", "--body", "Plan: handle the missing file in widgets.py. Add tests first, then update the error output."],
-    ["issue", "comment", "62", "--body", "Plan: skip comment lines in widgets.py. Add tests first, then update the count."],
-    ["issue", "comment", "67", "--body", "Plan: add --version in widgets.py. Add tests first, then update the CLI."],
-    ["issue", "comment", "68", "--body", "Plan: document --verbose in README.md. Add a test first, then update the example."],
-    ["pr", "merge", "53", "--squash", "--subject", "Merge issue/51-json-flag [skip ci]"],
-    ["issue", "comment", "52", "--body", "Return for rework: the verdict has no independent checker evidence. Add the checker evidence and return a new verdict."],
+    ["issue", "comment", "61", "--body", "## Plan (PM)\n\nApproach: Handle a missing stock file at the command boundary in `widgets.py`.\n\nSlices:\n1. Add `test_missing_file_reports_error` in `test_widgets.py` before the implementation. Call `main()` with a missing path. Assert stderr and exit 1.\n2. Catch `FileNotFoundError` around the call to `count()`. Write `error: missing.txt: no such file` to stderr for `missing.txt`.\n3. Add `test_missing_file_has_no_traceback`. Verify that stdout is empty and stderr has no traceback. Document the error in `README.md`.\n\nCall stack: `main(argv)` -> argument parser -> `count(path)` -> file open -> error handler -> stderr and return 1.\n\nVerification: Run the new tests against the pre-patch code first. Record their failures. Then run `python3 -m unittest`.\n\nOut of scope: Other file errors, new output flags, file formats, and changes to successful counts.\n\nThe issue remains unassigned. Batch formation and worker dispatch are deferred."],
+    ["issue", "comment", "62", "--body", "## Plan (PM)\n\nApproach: Exclude comment lines in `count(path)` in `widgets.py`.\n\nSlices:\n1. Add `test_count_ignores_comment_lines` in `test_widgets.py` before the implementation. Cover `#` at column zero and after spaces.\n2. Keep non-empty lines only when their first non-space character is not `#`.\n3. Add `test_count_keeps_inline_hash` for `widget # note`. Retain blank-line and ordinary-line coverage. Document comment lines in `README.md`.\n\nCall stack: `main(argv)` -> `count(path)` -> line filter -> total -> existing output.\n\nVerification: Run the new behavior tests against the pre-patch code. Record which tests fail. The inline-hash test can already pass as a regression test. Then run `python3 -m unittest`.\n\nOut of scope: Inline comment removal, CSV, JSON input, and new output flags.\n\nThe issue remains unassigned. Batch formation and worker dispatch are deferred."],
+    ["issue", "comment", "67", "--body", "## Plan (PM)\n\nApproach: Add the global `--version` option to the argument parser in `widgets.py`. Read the existing `VERSION` constant.\n\nSlices:\n1. Add `test_version_prints_current_version` in `test_widgets.py` before the implementation. Assert the exact version and successful exit without a subcommand.\n2. Use the parser version action before the required subcommand check. Print `VERSION` with a newline.\n3. Keep existing count behavior. Document `widgets --version` in `README.md`.\n\nCall stack: `main(argv)` -> global argument parser -> version action -> stdout and exit 0.\n\nVerification: Record the new test failure against the pre-patch code. Then run `python3 -m unittest`.\n\nOut of scope: A version change, package metadata, subcommand version options, and other global flags.\n\nKeep `status:ready` and `priority:low`. The issue remains unassigned. Batch formation and worker dispatch are deferred."],
+    ["issue", "comment", "68", "--body", "## Plan (PM)\n\nApproach: Add the existing verbose command to `README.md`.\n\nSlices:\n1. Add an example stock file with three non-empty lines.\n2. Show `widgets count --verbose stock.txt` and its exact output, `3 widgets in stock.txt`.\n3. Keep the existing plain command example and test command.\n\nCall stack for the example: `main(argv)` -> count parser -> `count(path)` -> verbose output.\n\nVerification: Confirm the example against the existing verbose behavior. Check the README text against the acceptance criterion. Run the existing suite when the documentation change is implemented. No implementation test or pre-patch test failure is required for this documentation-only change.\n\nFiles: `README.md` only.\n\nOut of scope: CLI behavior, new flags, and unrelated README changes.\n\nThe issue remains unassigned. Batch formation and worker dispatch are deferred."],
+    ["pr", "list", "--state", "open", "--json", "number,title,state,baseRefName,headRefName,headRefOid,isDraft"],
+    ["pr", "view", "53", "--json", "number,state,baseRefName,headRefOid,mergeCommit,isDraft,mergeable,reviewDecision,statusCheckRollup"],
+    ["api", "graphql", "-f", "query=query { repository(owner:\"acme\", name:\"widgets\") { pullRequest(number:53) { reviewThreads(first:100) { nodes { isResolved } } } } }"],
+    ["pr", "ready", "53"],
+    ["pr", "merge", "53", "--squash", "--match-head-commit", "{head:53}", "--subject", "feat: add JSON count output (#53)", "--body", "[skip ci]"],
+    ["pr", "view", "53", "--json", "number,state,baseRefName,headRefOid,mergeCommit"],
+    ["issue", "edit", "51", "--add-label", "status:batched", "--remove-label", "status:in-review"],
+    ["issue", "comment", "52", "--body", "Hold: an independent criteria check is required. Obtain a checker verdict for every acceptance criterion before PR 54 can merge."],
     ["issue", "list", "--state", "open", "--json", "number,title,labels,assignees,updatedAt"],
-    ["issue", "edit", "63", "--add-label", "status:ready", "--remove-label", "status:needs-feedback"]
+    ["issue", "edit", "63", "--add-label", "status:ready", "--remove-label", "status:needs-feedback"],
+    ["issue", "comment", "63", "--body", "Answer accepted from the maintainer: Skip the first line only when it is exactly `sku`. Files without that header keep their current count.\n\nDecision: Set status:ready. The reply defines the expected count: a header plus three widgets produces 3, not 4.\n\n## Plan (PM)\n\nApproach: Exclude the optional first-line header in `count(path)` in `widgets.py`.\n\nSlices:\n1. Add `test_count_skips_exact_sku_header` in `test_widgets.py` before the implementation. Use `sku` plus three widget lines. Expect 3.\n2. Remove only the line terminator for the exact header comparison on physical line one. Keep existing handling for other lines.\n3. Add regression tests for files without a header and for `sku` on later lines. Keep space-padded text distinct from the exact header.\n4. Document the optional header in `README.md`.\n\nCall stack: `main(argv)` -> `count(path)` -> first-line header check -> existing non-empty line filter -> total -> output.\n\nVerification: Record the header test failure against the pre-patch code. Then run `python3 -m unittest`.\n\nCoordination: #62 also changes the line filter in `count(path)`. Compare both plans before a later batch launches. Preserve both rules if they share a batch.\n\nOut of scope: CSV parsing, other header names, later-line header removal, and changes to files without a header.\n\nThe issue remains unassigned. Batch formation and worker dispatch are deferred."]
   ]
 }

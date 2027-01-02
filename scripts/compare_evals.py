@@ -3,6 +3,7 @@
 
 import argparse
 import json
+from pathlib import Path
 import sys
 
 import run_evals
@@ -22,7 +23,7 @@ def main(argv=None):
     except (OSError, ValueError) as error:
         print(f"compare_evals.py: cannot read result file: {error}", file=sys.stderr)
         return 2
-    for label, value in (("baseline", baseline), ("candidate", candidate)):
+    for label, value, path in (("baseline", baseline, args.baseline), ("candidate", candidate, args.candidate)):
         error = None
         if not isinstance(value, dict):
             error = "top level must be an object"
@@ -37,6 +38,15 @@ def main(argv=None):
                 if not isinstance(graders, list) or any(not isinstance(grader, dict) for grader in graders):
                     error = f"record {index} graders must be a list of objects"
                     break
+                if "grading" in value:
+                    saved = Path(path).parent / "pm-session-batch" / f"run-{index + 1}" / "record.json"
+                    try:
+                        if json.loads(saved.read_bytes()) != record:
+                            error = f"grading record {index} differs from the result"
+                            break
+                    except (OSError, ValueError):
+                        error = f"grading record {index} is missing or invalid"
+                        break
         if error:
             print(f"compare_evals.py: invalid {label} results: {error}", file=sys.stderr)
             return 2

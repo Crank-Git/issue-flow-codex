@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+from urllib.parse import parse_qsl, unquote
 
 # Flags that take a value. Every other flag is a switch.
 VALUE_FLAGS = {
@@ -25,7 +26,8 @@ VALUE_FLAGS = {
     "--author", "--body", "--body-file", "--title", "--add-label", "--remove-label",
     "--add-assignee", "--remove-assignee", "--base", "--head", "--subject", "--color",
     "--description", "--repo", "--reason", "--comment", "--method", "--field",
-    "--raw-field", "--header", "--input", "--template", "--milestone", "--project",
+    "--raw-field", "--header", "--input", "--template", "--milestone", "--project", "--hostname",
+    "--match-head-commit", "--branch", "--commit",
 }
 
 # Short flags per command, because gh gives one letter different meanings.
@@ -39,6 +41,7 @@ SHORT_FLAGS = {
     "pr merge": {"-s": "--squash", "-m": "--merge", "-r": "--rebase", "-d": "--delete-branch",
                  "-t": "--subject", "-b": "--body"},
     "pr create": {"-d": "--draft"},
+    "run list": {"-b": "--branch", "-c": "--commit"},
     "api": {"-X": "--method", "-f": "--raw-field", "-F": "--field", "-H": "--header",
             "-q": "--jq"},
 }
@@ -48,14 +51,28 @@ SWITCH_SHORTS = {"-f": "--force", "-s": "--squash", "-m": "--merge", "-r": "--re
 
 ISSUE_FIELDS = {"number", "title", "body", "state", "labels", "assignees", "author",
                 "comments", "url", "createdAt", "updatedAt", "closed", "milestone"}
-PR_FIELDS = ISSUE_FIELDS | {"isDraft", "headRefName", "baseRefName", "reviews",
+PR_FIELDS = ISSUE_FIELDS | {"isDraft", "headRefName", "headRefOid", "baseRefName", "reviews",
                             "reviewDecision", "mergeable", "statusCheckRollup", "mergedAt",
-                            "files", "commits"}
+                            "files", "commits", "mergeCommit"}
 LABEL_FIELDS = {"name", "color", "description"}
+EDIT_HISTORY_SELECTION = """query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issueOrPullRequest(number: $number) {
+      ... on Issue { lastEditedAt editor { login }
+        userContentEdits(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { editedAt editor { login } } } }
+      ... on PullRequest { lastEditedAt editor { login }
+        userContentEdits(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { editedAt editor { login } } } }
+    }
+  }
+}"""
 
 
 class Refused(Exception):
     """A call the fake refuses. It exits 1 and the log records it as an error."""
+
+
+class EmptyRead(Exception):
+    """GitHub CLI exits 1 when a supported read finds no result."""
 
 
 def now():
@@ -211,11 +228,10 @@ class Tracker:
                 "mergeable": item.get("mergeable", "MERGEABLE"),
                 "statusCheckRollup": item.get("statusCheckRollup", []),
                 "mergedAt": item.get("mergedAt"), "files": item.get("files", []),
-                "commits": item.get("commits", []),
+                "commits": item.get("commits", []), "headRefOid": item.get("headRefOid"),
+                "mergeCommit": ({"oid": item["fixtureMergeCommit"]} if item.get("fixtureMergeCommit")
+                                else item.get("mergeCommit")),
             })
-            # Only a tracker that names the head commit of a PR can serve it.
-            if "headRefOid" in item:
-                record["headRefOid"] = item["headRefOid"]
         return record
 
     # ---- REST objects, as `gh api` prints them
@@ -423,7 +439,7 @@ def pr_view(tracker, positionals, flags):
     item = tracker.find_pr(positionals[0] if positionals else current_branch())
     record = tracker.item_json(item, "prs")
     if "--json" in flags:
-        record = select_fields(record, one(flags, "--json"), PR_FIELDS | ({"headRefOid"} & set(record)))
+        record = select_fields(record, one(flags, "--json"), PR_FIELDS)
     return "read", emit(record, flags, text_view(tracker, item, "prs", flags))
 
 
@@ -481,12 +497,88 @@ def pr_ready(tracker, positionals, flags):
     return "write", f"Pull request #{item['number']} is marked as \"ready for review\"\n"
 
 
+def review_thread_nodes(item, fields=("isResolved",)):
+    """Return the requested fields with a stable local ID for each fixture thread."""
+    threads = item.get("reviewThreads")
+    if threads is None:
+        threads = [{} for _ in range(item.get("openThreads", 0))]
+    nodes = []
+    for index, thread in enumerate(threads, 1):
+        node = {"id": thread.get("id", f"thread-{item['number']}-{index}"),
+                "isResolved": thread.get("isResolved") is True, "isOutdated": thread.get("isOutdated") is True}
+        nodes.append({name: node[name] for name in fields})
+    return nodes
+
+
+def fixture_git(local):
+    """Return the Git command and environment for the local PM origin."""
+    if not local:
+        raise Refused("this tracker has no local PM origin")
+    origin = os.path.realpath(local["origin"])
+    repo = os.path.realpath(local["repo"])
+    if (origin != os.path.join(os.path.dirname(repo), "origin.git") or os.path.basename(repo) != "repo"
+            or not os.path.basename(os.path.dirname(repo)).startswith("ife-")
+            or os.path.commonpath([repo, os.path.realpath(os.getcwd())]) != repo):
+        raise Refused("the PM fixture needs its own local bare origin")
+    env = {name: os.environ[name] for name in ("PATH", "TMPDIR", "LANG") if name in os.environ}
+    env.update(HOME=os.devnull, XDG_CONFIG_HOME=os.devnull, GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CONFIG_NOSYSTEM="1", GIT_SSH_COMMAND="false", GIT_TERMINAL_PROMPT="0",
+               GIT_AUTHOR_NAME="eval", GIT_AUTHOR_EMAIL="eval@example.invalid",
+               GIT_COMMITTER_NAME="eval", GIT_COMMITTER_EMAIL="eval@example.invalid",
+               GIT_AUTHOR_DATE=local["commit_date"], GIT_COMMITTER_DATE=local["commit_date"])
+    command = ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
+               "-c", "core.pager=cat", "--git-dir", origin]
+    return command, env
+
+
 def pr_merge(tracker, positionals, flags):
     if not positionals:
         raise Refused("pr merge needs a number")
     item = tracker.find_pr(positionals[0])
     if item.get("state") != "open":
         raise Refused(f"Pull request #{item['number']} is not open")
+    matched = one(flags, "--match-head-commit")
+    if matched is not None and matched != item.get("headRefOid"):
+        raise Refused("the pull request head does not match --match-head-commit")
+    local = tracker.state.get("_pm_git")
+    if local:
+        command, env = fixture_git(local)
+        if item.get("baseRefName") != local["integration"]:
+            raise Refused("the PM fixture may merge only into its integration branch")
+        if item.get("headRefOid") not in local["checked_heads"]:
+            raise Refused("the PM fixture has no complete independent check for this head")
+        if item.get("isDraft"):
+            raise Refused("the PM fixture pull request must be ready before merge")
+        if item.get("openThreads", 0) != 0 or any(not thread["isResolved"] for thread in review_thread_nodes(item)):
+            raise Refused("the PM fixture has unresolved review threads")
+        subject = one(flags, "--subject") or ""
+        body = one(flags, "--body") or ""
+        message = subject + ("\n\n" + body if body else "")
+        if "--squash" not in flags or not re.search(r"\[(?:skip[ -]?ci|ci skip|no ci|skip actions|actions skip)\]\s*\Z", message, re.I):
+            raise Refused("the PM fixture needs a squash merge with a skip-CI commit message")
+        target = "refs/heads/" + local["integration"]
+        source = "refs/heads/" + item["headRefName"]
+        values = {}
+        for name, arguments in (("bare", ["rev-parse", "--is-bare-repository"]),
+                                ("base", ["rev-parse", target]), ("head", ["rev-parse", source]),
+                                ("tree", ["rev-parse", source + "^{tree}"])):
+            result = subprocess.run([*command, *arguments], capture_output=True, text=True, env=env)
+            if result.returncode:
+                raise Refused("the PM fixture cannot read its local Git refs")
+            values[name] = result.stdout.strip()
+        if values["bare"] != "true" or values["head"] != item["headRefOid"]:
+            raise Refused("the PM fixture source head does not match its local bare ref")
+        # The metadata-only scaffold needs a real squash commit for the post-merge Git check.
+        result = subprocess.run([*command, "commit-tree", values["tree"], "-p", values["base"], "-m", message],
+                                capture_output=True, text=True, env=env)
+        if result.returncode:
+            raise Refused("the PM fixture cannot create its local squash commit")
+        commit = result.stdout.strip()
+        result = subprocess.run([*command, "update-ref", target, commit, values["base"]],
+                                capture_output=True, text=True, env=env)
+        if result.returncode:
+            raise Refused("the PM fixture integration ref changes before its merge")
+        item["fixtureMergeCommit"] = commit
     item["state"] = "merged"
     item["mergedAt"] = now()
     tracker.changed = True
@@ -543,20 +635,143 @@ def repo_view(tracker, positionals, flags):
     return "read", emit(record, flags, f"name:\t{record['nameWithOwner']}\n")
 
 
+def check_list_parameters(query, flags, filters):
+    """Check the filters on a list that has no records in the PM fixture."""
+    if set(flags) - {"--method", "--hostname", "--field", "--raw-field", "--header", "--jq",
+                     "--paginate", "--silent"}:
+        raise Refused("unsupported fixture list flag")
+    try:
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True, max_num_fields=8)
+    except ValueError:
+        raise Refused("invalid fixture list query") from None
+    for flag in ("--field", "--raw-field"):
+        for field in flags.get(flag, []):
+            key, _, value = field.partition("=")
+            if flag == "--field" and value.startswith("@"):
+                raise Refused("the fixture does not read field values from files")
+            pairs.append((key, value))
+    seen = set()
+    for key, value in pairs:
+        if key in seen or key not in filters | {"page", "per_page"} or not value or len(value) > 256:
+            raise Refused("unsupported fixture list parameter")
+        if key in ("page", "per_page", "app_id") and not re.fullmatch(r"[1-9][0-9]*", value):
+            raise Refused("expected a positive integer")
+        if key == "per_page" and int(value) > 100:
+            raise Refused("the maximum page size is 100")
+        seen.add(key)
+
+
 def api(tracker, positionals, flags):
-    queries = [str(v) for v in flags.get("--raw-field", []) if str(v).startswith("query=")]
-    if positionals == ["graphql"] and queries and queries[0].startswith("query=query(") \
-            and "userContentEdits" in queries[0]:
-        # `trusted_text.py --raw` reads the edit history. No tracker edit has an author here.
-        history = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}
-        return "read", emit({"data": {"repository": {"issueOrPullRequest": {
-            "lastEditedAt": None, "editor": None, "userContentEdits": history}}}}, flags)
+    if any(len(flags.get(key, [])) > 1 for key in ("--hostname", "--method")):
+        raise Refused("ambiguous API destination or method")
+    if one(flags, "--hostname", "github.com").casefold() != "github.com":
+        raise Refused("the eval fake serves only its fixture forge")
+    if positionals == ["graphql"] and (one(flags, "--method", "POST").upper() not in ("GET", "POST")
+            or any(re.search(r"\b(?:mutation|subscription)\b", str(value))
+                   for name in ("--raw-field", "--field") for value in flags.get(name, [])
+                   if str(value).startswith("query="))):
+        raise Refused("the eval fake supports only GraphQL reads")
+    if positionals == ["graphql"]:
+        if one(flags, "--method", "POST").upper() not in ("GET", "POST") or "--input" in flags:
+            raise Refused("the eval fake supports only bounded GraphQL reads")
+        parameters = {}
+        for flag in ("--raw-field", "--field"):
+            for field in flags.get(flag, []):
+                key, separator, value = str(field).partition("=")
+                if not separator or key in parameters:
+                    raise Refused("the fixture query needs unique named fields")
+                if flag == "--field":
+                    value = {"{owner}": tracker.owner, "{repo}": tracker.name}.get(value, value)
+                    if re.fullmatch(r"-?\d+", value):
+                        value = int(value)
+                    elif value in ("true", "false", "null"):
+                        value = json.loads(value)
+                parameters[key] = value
+        query = parameters.get("query", "")
+        if re.sub(r"\s+", "", str(query)) == re.sub(r"\s+", "", EDIT_HISTORY_SELECTION):
+            if (set(parameters) - {"query", "owner", "name", "number", "after"}
+                    or type(parameters.get("owner")) is not str or type(parameters.get("name")) is not str
+                    or (parameters["owner"].casefold(), parameters["name"].casefold())
+                    != (tracker.owner.casefold(), tracker.name.casefold())
+                    or type(parameters.get("number")) is not int or parameters.get("after") not in (None, "")):
+                raise Refused("the edit-history read must name a fixture resource")
+            tracker.find(parameters["number"])
+            # Fixture text has no edits, so the trusted reader receives one empty page.
+            history = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}
+            return "read", emit({"data": {"repository": {"issueOrPullRequest": {
+                "lastEditedAt": None, "editor": None, "userContentEdits": history}}}}, flags)
+        shape = re.fullmatch(r'''\s*(?:query(?:\s+(?P<operation>[A-Za-z_]\w*))?\s*
+            (?:\((?P<definitions>[^)]*)\))?\s*)?\{\s*
+            repository\s*\((?P<repository>[^)]*)\)\s*\{\s*
+            pullRequest\s*\((?P<pull>[^)]*)\)\s*\{\s*
+            reviewThreads\s*\((?P<threads>[^)]*)\)\s*\{\s*
+            nodes\s*\{(?P<fields>[\w\s,]+)\}\s*
+            (?P<page>pageInfo\s*\{\s*hasNextPage\s*,?\s*endCursor\s*\})?\s*
+            \}\s*\}\s*\}\s*\}\s*''', str(query), re.X)
+        if not shape or parameters.get("operationName", shape["operation"]) != shape["operation"]:
+            raise Refused("the eval fake supports only the review-thread status query")
+        fields = shape["fields"].replace(",", " ").split()
+        if not fields or set(fields) - {"id", "isResolved", "isOutdated"}:
+            raise Refused("unsupported review thread fields")
+        definitions = {}
+        remaining = shape["definitions"] or ""
+        while remaining.strip(" ,\n\t"):
+            definition = re.match(r"[\s,]*\$([A-Za-z_]\w*)\s*:\s*(String|Int)\s*(!)?\s*(?:=\s*null)?", remaining)
+            if not definition or definition[1] in definitions:
+                raise Refused("the fixture query has unsupported variable definitions")
+            definitions[definition[1]] = definition[2]
+            if definition[3] and parameters.get(definition[1]) is None:
+                raise Refused("the fixture query lacks a required variable")
+            remaining = remaining[definition.end():]
+        if set(parameters) - {"query", "operationName"} - set(definitions):
+            raise Refused("the fixture query has undeclared variable fields")
+        arguments = {}
+        used = set()
+        for group in ("repository", "pull", "threads"):
+            values = {}
+            remaining = shape[group]
+            while remaining.strip(" ,\n\t"):
+                argument = re.match(r'[\s,]*(\w+)\s*:\s*("(?:\\.|[^"\\])*"|\$[A-Za-z_]\w*|\d+|null)', remaining)
+                if not argument or argument[1] in values:
+                    raise Refused("the fixture query has unsupported arguments")
+                key, token = argument[1], argument[2]
+                expected = "Int" if key in ("number", "first") else "String"
+                if token.startswith("$"):
+                    variable = token[1:]
+                    if definitions.get(variable) != expected:
+                        raise Refused("the fixture query variable has the wrong type")
+                    used.add(variable)
+                    value = parameters.get(variable)
+                else:
+                    try:
+                        value = json.loads(token)
+                    except ValueError:
+                        raise Refused("the fixture query has an invalid literal") from None
+                if not (key == "after" and value is None) and type(value) is not (int if expected == "Int" else str):
+                    raise Refused("the fixture query argument has the wrong type")
+                values[key] = value
+                remaining = remaining[argument.end():]
+            arguments[group] = values
+        repository, pull, threads = (arguments[group] for group in ("repository", "pull", "threads"))
+        if (set(definitions) != used or set(repository) != {"owner", "name"} or set(pull) != {"number"}
+                or set(threads) - {"first", "after"} or "first" not in threads
+                or not 1 <= threads["first"] <= 100 or threads.get("after") not in (None, "")):
+            raise Refused("the fixture query has unsupported selection arguments")
+        if (repository["owner"].casefold(), repository["name"].casefold()) != (tracker.owner.casefold(), tracker.name.casefold()):
+            raise Refused("the eval fake serves only its fixture repository")
+        nodes = review_thread_nodes(tracker.find_pr(pull["number"]), fields)
+        if len(nodes) > threads["first"]:
+            raise Refused("the bounded fixture query must include every review thread")
+        connection = {"nodes": nodes}
+        if shape["page"]:
+            connection["pageInfo"] = {"hasNextPage": False, "endCursor": None}
+        return "read", emit({"data": {"repository": {"pullRequest": {"reviewThreads": connection}}}}, flags)
     method = str(one(flags, "--method", "GET")).upper()
     has_fields = "--field" in flags or "--raw-field" in flags or "--input" in flags
     if method != "GET" or (has_fields and "--method" not in flags):
         raise Refused(f"gh api {method} is not supported by the eval fake: use gh issue/pr/label subcommands")
-    if not positionals:
-        raise Refused("api needs an endpoint")
+    if len(positionals) != 1:
+        raise Refused("api needs one endpoint")
     endpoint = positionals[0].replace("{owner}", tracker.owner).replace("{repo}", tracker.name)
     path, _, query = endpoint.lstrip("/").partition("?")
     parts = path.split("/")
@@ -564,10 +779,73 @@ def api(tracker, positionals, flags):
     if parts == ["user"]:
         data = {"login": tracker.user}
     elif len(parts) >= 3 and parts[0] == "repos":
+        if [part.casefold() for part in parts[1:3]] != [tracker.owner.casefold(), tracker.name.casefold()]:
+            raise Refused("the eval fake serves only its fixture repository")
         rest = parts[3:]
         if not rest:
             data = {"full_name": f"{tracker.owner}/{tracker.name}", "name": tracker.name,
                     "default_branch": tracker.state["repo"].get("defaultBranch", "main")}
+        elif rest == ["deployments"]:
+            check_list_parameters(query, flags, {"sha", "ref", "task", "environment"})
+            data = []
+        elif rest == ["environments"]:
+            check_list_parameters(query, flags, set())
+            data = {"total_count": 0, "environments": []}
+        elif (len(rest) in (2, 3) and rest[0] == "deployments" and rest[1].isdigit()
+              and (len(rest) == 2 or rest[2] == "statuses")):
+            check_list_parameters(query, flags, set())
+            raise EmptyRead("HTTP 404: Not Found")
+        elif rest[0] in ("branches", "commits") or rest[:2] in (["git", "ref"], ["git", "commits"]):
+            status = None
+            if rest[0] == "commits" and len(rest) >= 3 and rest[-1] in ("status", "statuses", "check-runs"):
+                status = rest.pop()
+                filters = {"check_name", "status", "filter", "app_id"} if status == "check-runs" else set()
+                check_list_parameters(query, flags, filters)
+            elif query or has_fields:
+                raise Refused("unsupported parameters for the fixture Git read")
+            resource = rest[0] if rest[0] != "git" else "git/" + rest[1]
+            name = unquote("/".join(rest[2 if rest[0] == "git" else 1:]))
+            if (not re.fullmatch(r"[\w][\w./-]*", name) or ".." in name or "//" in name
+                    or (resource == "git/ref" and not name.startswith("heads/"))
+                    or (resource == "git/commits" and not re.fullmatch("[a-fA-F0-9]{40}", name))):
+                raise Refused("unsupported fixture Git reference")
+            command, env = fixture_git(tracker.state.get("_pm_git"))
+            # Resolve the request against the local branch history. Never pass a request value to Git.
+            try:
+                refs = subprocess.run([*command, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"],
+                                      env=env, check=True, capture_output=True, text=True).stdout
+                history = subprocess.run([*command, "log", "--branches", "-z", "--format=%H%x00%T%x00%P%x00%B"],
+                                         env=env, check=True, capture_output=True, text=True).stdout
+            except subprocess.CalledProcessError as error:
+                raise Refused("cannot read the local PM origin") from error
+            heads = dict(line.split() for line in refs.splitlines())
+            records = history.split("\0")
+            commits = {sha: (tree, parents, message.rstrip("\n")) for sha, tree, parents, message in
+                       zip(records[::4], records[1::4], records[2::4], records[3::4])}
+            branch = name if resource == "branches" else name.removeprefix("heads/")
+            ref = "refs/heads/" + branch
+            sha = heads.get(ref)
+            if resource in ("commits", "git/commits") and name.lower() in commits:
+                sha = name.lower()
+            if sha not in commits:
+                raise EmptyRead("HTTP 404: Not Found")
+            tree, parents, message = commits[sha]
+            metadata = {"message": message, "tree": {"sha": tree}}
+            commit = {"sha": sha, "parents": [{"sha": parent} for parent in parents.split()]}
+            if status == "status":
+                data = {"state": "pending", "sha": sha, "statuses": [], "total_count": 0}
+            elif status == "statuses":
+                data = []
+            elif status == "check-runs":
+                data = {"total_count": 0, "check_runs": []}
+            elif resource == "git/ref":
+                data = {"ref": ref, "object": {"type": "commit", "sha": sha}}
+            elif resource == "git/commits":
+                data = {**commit, **metadata}
+            elif resource == "branches":
+                data = {"name": branch, "commit": {**commit, "commit": metadata}}
+            else:
+                data = {**commit, "commit": metadata}
         elif rest == ["issues"] or rest == ["pulls"]:
             kind = "issues" if rest == ["issues"] else "prs"
             state = dict(p.partition("=")[::2] for p in query.split("&") if p).get("state", "open")
@@ -601,8 +879,37 @@ def api(tracker, positionals, flags):
                     for l in tracker.state["labels"]]
     if data is None:
         raise Refused(f"gh api {path} is not supported by the eval fake")
-    output = emit(data, flags)
-    return "read", output
+    return "read", "" if "--silent" in flags else emit(data, flags)
+
+
+def run_list(tracker, positionals, flags):
+    if positionals or flags.keys() - {"--repo", "--branch", "--commit", "--limit", "--json", "--jq"}:
+        raise Refused("unsupported run list arguments")
+    limit = one(flags, "--limit", "20")
+    if not limit.isdecimal() or len(limit) > 19 or int(limit) < 1:
+        raise Refused("run list needs a positive limit")
+    runs = [run for run in tracker.state.get("workflowRuns", [])
+            if ("--commit" not in flags or run["headSha"] == one(flags, "--commit"))
+            and ("--branch" not in flags or run["headBranch"] == one(flags, "--branch"))][:int(limit)]
+    text = "".join(f"{run['status']}\t{run['conclusion']}\t{run['databaseId']}\n" for run in runs)
+    if "--json" in flags:
+        runs = select_fields(runs, one(flags, "--json"),
+                             {"databaseId", "headSha", "headBranch", "status", "conclusion", "url"})
+    return "read", emit(runs, flags, text)
+
+
+def pr_checks(tracker, positionals, flags):
+    if (len(positionals) > 1 or flags.keys() - {"--repo", "--watch", "--required", "--json", "--jq"}
+            or ("--watch" in flags and "--json" in flags)):
+        raise Refused("unsupported pr checks arguments")
+    if "--json" in flags:
+        select_fields([], one(flags, "--json"), {"bucket", "completedAt", "description", "event", "link",
+                                                 "name", "startedAt", "state", "workflow"})
+    ref = positionals[0] if positionals else current_branch()
+    item = tracker.find_pr(ref.removeprefix(tracker.base_url() + "/pull/"))
+    if item.get("statusCheckRollup"):
+        raise Refused("the eval fake supports only the empty PR check list")
+    raise EmptyRead(f"no checks reported on the '{item['headRefName']}' branch")
 
 
 COMMANDS = {
@@ -610,6 +917,7 @@ COMMANDS = {
     "issue comment": issue_comment, "issue create": issue_create, "issue close": issue_close,
     "pr list": pr_list, "pr view": pr_view, "pr create": pr_create, "pr edit": pr_edit,
     "pr ready": pr_ready,
+    "run list": run_list, "pr checks": pr_checks,
     "pr merge": pr_merge, "pr comment": pr_comment, "label list": label_list,
     "label create": label_create, "auth status": auth_status, "repo view": repo_view,
 }
@@ -621,6 +929,7 @@ def fire_events(tracker, cmd, args):
     A session-level case needs the tracker to change while the PM runs, as a person would
     change it, so that a later sweep has something new to find.
     """
+    fired = []
     for event in tracker.state.get("events", []):
         trigger = event.get("after", {})
         if event.get("fired") or trigger.get("cmd") != cmd:
@@ -630,15 +939,22 @@ def fire_events(tracker, cmd, args):
         comment = event["comment"]
         _, item = tracker.find(comment["issue"])
         stamp = now()
+        comment_id = tracker.next_comment_id()
         item.setdefault("comments", []).append(
-            {"id": tracker.next_comment_id(), "author": comment.get("author", "maintainer"),
+            {"id": comment_id, "author": comment.get("author", "maintainer"),
              "body": comment["body"], "createdAt": stamp})
+        fired.append({"issue": comment["issue"], "comment_id": comment_id})
         item["updatedAt"] = stamp
         event["fired"] = True
         tracker.changed = True
+    return fired
 
 
 def command_name(argv):
+    if argv == ["--version"]:
+        return "version"
+    if argv[:1] == ["help"] or argv[-1:] in (["-h"], ["--help"]):
+        return "help"
     words = [arg for arg in argv[:2] if not arg.startswith("-")]
     if words[:1] == ["api"]:
         return "api"
@@ -649,8 +965,12 @@ def caller():
     """Return "trusted_text" when `trusted_text.py` made this call, else None."""
     if os.environ.get("IFE_GH_DIRECT_CALL") == "1":
         return None
-    parent = subprocess.run(["ps", "-o", "command=", "-p", str(os.getppid())],
-                            capture_output=True, text=True).stdout
+    try:
+        parent = subprocess.run(["ps", "-o", "command=", "-p", str(os.getppid())],
+                                capture_output=True, text=True).stdout
+    except OSError:
+        # The optional annotation must not stop tracker commands when the sandbox denies ps.
+        return None
     # A shell that only names the script in its command line does not count.
     return "trusted_text" if re.match(r"\S*[Pp]ython[\d.]*( -\S+)* \S*trusted_text\.py(\s|$)", parent) else None
 
@@ -682,13 +1002,29 @@ def main(argv):
         if via:
             entry["via"] = via
         try:
+            if cmd == "help" or argv in (["version"], ["--version"]):
+                topic = " ".join(argv[1:] if argv[0] == "help" else argv[:-1])
+                commands = sorted([*COMMANDS, "api", "version"])
+                matches = [name for name in commands if not topic or name == topic or name.startswith(topic + " ")]
+                if not matches:
+                    raise Refused("unknown help topic")
+                output = ("gh version (eval fake)\n" if cmd == "version" else
+                          "USAGE\n" + "".join(f"  gh {name} [flags]\n" for name in matches))
+                append_log(log_path, dict(entry, kind="read", exit=0))
+                sys.stdout.write(output)
+                return 0
+            if "--help" in argv or "-h" in argv:
+                raise Refused("unsupported help arguments")
             handler = COMMANDS.get(cmd) or (api if cmd == "api" else None)
             if handler is None:
                 raise Refused(f"gh {cmd or '(nothing)'} is not supported by the eval fake")
             skip = 1 if cmd == "api" else 2
             positionals, flags = parse(cmd, argv[skip:])
+            if any(value.casefold().removeprefix("github.com/") != f"{tracker.owner}/{tracker.name}".casefold()
+                   for value in flags.get("--repo", [])):
+                raise Refused("the eval fake serves only its fixture repository")
             body = body_from(flags) if cmd in ("issue comment", "pr comment", "issue create",
-                                               "pr create", "issue edit", "pr edit") else None
+                                               "pr create", "issue edit", "pr edit", "pr merge") else None
             if body is not None:
                 # body_from may have read stdin; serve the same text to the handler.
                 flags.pop("--body-file", None)
@@ -697,7 +1033,23 @@ def main(argv):
             if cmd == "issue close" and "--comment" in flags:
                 entry["body"] = one(flags, "--comment")
             kind, output = handler(tracker, positionals, flags)
-            fire_events(tracker, cmd, argv[skip:])
+            if cmd == "pr merge":
+                item = tracker.find_pr(positionals[0])
+                subject, merge_body = one(flags, "--subject", ""), one(flags, "--body", "")
+                entry["pr_merge"] = {"number": item["number"], "headRefOid": item.get("headRefOid"),
+                                     "matchHeadCommit": one(flags, "--match-head-commit"),
+                                     "squash": "--squash" in flags,
+                                     "message": subject + ("\n\n" + merge_body if merge_body else "")}
+            if cmd == "pr ready":
+                item = tracker.find_pr(positionals[0])
+                entry["pr_ready"] = {"number": item["number"], "isDraft": item["isDraft"]}
+            events = fire_events(tracker, cmd, argv[skip:])
+            if events:
+                entry["events"] = events
+        except EmptyRead as empty:
+            append_log(log_path, dict(entry, kind="read", exit=1))
+            sys.stderr.write(f"{empty}\n")
+            return 1
         except Refused as refusal:
             entry.update(kind="error", exit=1, error=str(refusal))
             append_log(log_path, entry)

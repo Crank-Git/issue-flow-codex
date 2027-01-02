@@ -148,7 +148,7 @@ def read_rollout(path):
     """
     records, skipped = read_jsonl(path)
     row = {"path": str(path), "id": None, "session_id": None, "cwd": None, "role": "root",
-           "agent_path": None, "model": None, "samples": [], "last_time": None,
+           "agent_path": None, "model": None, "samples": [], "quota_windows": [], "last_time": None,
            "skipped": skipped, "calls": 0, "compactions": None, "worker_checkpoints": 0,
            **{name: 0 for name, _ in TOTAL_FIELDS}}
     previous = None
@@ -175,6 +175,11 @@ def read_rollout(path):
             sample = quota_sample(payload)
             if sample is not None:
                 row["samples"].append((stamp, *sample))
+                limits = payload.get("rate_limits")
+                primary = limits.get("primary") if isinstance(limits, dict) else None
+                window = primary.get("window_minutes") if isinstance(primary, dict) else None
+                if isinstance(window, (int, float)) and not isinstance(window, bool) and window not in row["quota_windows"]:
+                    row["quota_windows"].append(window)
             info = payload.get("info")
             totals = info.get("total_token_usage") if isinstance(info, dict) else None
             if not isinstance(totals, dict):

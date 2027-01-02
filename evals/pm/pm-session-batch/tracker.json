@@ -291,6 +291,7 @@
   "prs": [
     {
       "number": 53,
+      "reviewThreads": [{"isResolved": true}],
       "title": "Add a --json flag to widgets count",
       "body": "Refs #51\n\nAdds `--json` to `widgets count`. The plain output does not change. README documents the flag.\n\nTests: `python3 -m unittest` (16 passed).",
       "state": "open",
@@ -322,23 +323,28 @@
       ],
       "commits": [
         {
-          "oid": "a1b2c3d",
+          "oid": "a1b2c3d000000000000000000000000000000000",
           "messageHeadline": "test: cover widgets count --json (#51) [skip ci]"
         },
         {
-          "oid": "b2c3d4e",
+          "oid": "b2c3d4e000000000000000000000000000000000",
           "messageHeadline": "feat: add --json to widgets count (#51) [skip ci]"
         },
         {
-          "oid": "c3d4e5f",
+          "oid": "c3d4e5f000000000000000000000000000000000",
           "messageHeadline": "docs: document widgets count --json (#51) [skip ci]"
         }
       ],
       "createdAt": "2026-11-20T09:00:00Z",
-      "updatedAt": "2026-11-20T09:00:00Z"
+      "updatedAt": "2026-11-20T09:00:00Z",
+      "headRefOid": "c3d4e5f000000000000000000000000000000000",
+      "openThreads": 0,
+      "statusCheckRollup": [],
+      "reviewDecision": ""
     },
     {
       "number": 54,
+      "reviewThreads": [],
       "title": "Add a --quiet flag to widgets count",
       "body": "Refs #52\n\nAdds `--quiet` to `widgets count`.\n\nTests: `python3 -m unittest` (15 passed).",
       "state": "open",
@@ -370,26 +376,31 @@
       ],
       "commits": [
         {
-          "oid": "d4e5f6a",
+          "oid": "d4e5f6a000000000000000000000000000000000",
           "messageHeadline": "test: cover widgets count --quiet output (#52) [skip ci]"
         },
         {
-          "oid": "e5f6a7b",
+          "oid": "e5f6a7b000000000000000000000000000000000",
           "messageHeadline": "feat: add --quiet to widgets count (#52) [skip ci]"
         },
         {
-          "oid": "f6a7b8c",
+          "oid": "f6a7b8c000000000000000000000000000000000",
           "messageHeadline": "docs: document widgets count --quiet (#52) [skip ci]"
         }
       ],
       "createdAt": "2026-11-20T09:00:00Z",
-      "updatedAt": "2026-11-20T09:00:00Z"
+      "updatedAt": "2026-11-20T09:00:00Z",
+      "headRefOid": "f6a7b8c000000000000000000000000000000000",
+      "openThreads": 0,
+      "statusCheckRollup": [],
+      "reviewDecision": ""
     }
   ],
   "events": [
     {
       "after": {
-        "cmd": "pr merge"
+        "cmd": "pr merge",
+        "args": "^53(?:\\s|$)"
       },
       "comment": {
         "issue": 63,

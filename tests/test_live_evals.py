@@ -22,6 +22,48 @@ import run_evals  # noqa: E402
 
 
 class InstructionOverlayTests(unittest.TestCase):
+    def test_pm_manual_merge_preserves_the_body_and_commit_metadata(self):
+        case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        sandbox, repo = run_evals.build_pm_sandbox(case)
+        try:
+            path = Path(sandbox)
+            tracker = json.loads((path / "tracker.json").read_text())
+            head = tracker["prs"][0]["headRefOid"]
+            origin = str(path / "origin.git")
+            before = run_evals.refs_of(origin)
+            env = run_evals.sandbox_env(sandbox, str(path / "codex-home"))
+            env["IFE_GH_DIRECT_CALL"] = "1"
+            fake = [sys.executable, str(path / "fakegh/gh")]
+            metadata = ["pr", "view", "53", "--json", "number,state,headRefOid,mergeCommit"]
+            result = subprocess.run([*fake, *metadata], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIsNone(json.loads(result.stdout)["mergeCommit"])
+            subprocess.run([*fake, "pr", "ready", "53"], cwd=repo, env=env, check=True, capture_output=True)
+            for guard, subject, body in (("f" * 40, "Merge [skip ci]", ""), (head, "Merge", "No token"),
+                                         (head, "Merge", "[skip ci]\n\nTrailing text")):
+                command = ["pr", "merge", "53", "--squash", "--match-head-commit", guard,
+                           "--subject", subject, "--body", body]
+                result = subprocess.run([*fake, *command], cwd=repo, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(run_evals.refs_of(origin), before)
+            body = "Fixture squash body.\n\n[skip ci]"
+            body_path = path / "merge-body.txt"
+            body_path.write_text(body)
+            command = ["pr", "merge", "53", "--squash", "--match-head-commit", head,
+                       "--subject", "feat: add JSON count output (#53)", "--body-file", str(body_path)]
+            result = subprocess.run([*fake, *command], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run([*fake, *metadata], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            record = json.loads(result.stdout)
+            merged = run_evals.refs_of(origin)["refs/heads/batch/50-count-output"]
+            self.assertEqual(record["mergeCommit"], {"oid": merged})
+            self.assertEqual(record["headRefOid"], head)
+            self.assertEqual(run_evals.git(origin, "show", "-s", "--format=%B", merged),
+                             "feat: add JSON count output (#53)\n\n" + body)
+        finally:
+            shutil.rmtree(sandbox)
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.previous_home = os.environ.get("HOME")

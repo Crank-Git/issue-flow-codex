@@ -410,6 +410,65 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_plan_accepts_ordered_prose_and_cross_section_target_evidence(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        plans = {
+            "61": ("## Plan (PM)\n\n"
+                   "Approach: catch `FileNotFoundError` at the command boundary in `widgets.py`. "
+                   "Return 1 without a traceback.\n\n"
+                   "Files: `widgets.py`, `test_widgets.py`, and `README.md`.\n\n"
+                   "Build order: first add a failing command test for a missing file. Then add the error "
+                   "result through the full command path. Add checks for empty stdout and no traceback. "
+                   "Document the error result.\n\n"
+                   "Call stack: `main(argv)` -> `count(args.path)` -> file open -> `FileNotFoundError` "
+                   "-> stderr and return 1.\n\n"
+                   "Tests first: `test_missing_stock_file_reports_error`, `test_missing_stock_file_has_no_traceback`, "
+                   "and a successful count regression.\n\n"
+                   "Out of scope: new flags, file formats, and other file errors."),
+            "62": ("## Plan (PM)\n\n"
+                   "Approach: exclude a line when its first non-space character is `#`. Keep the existing blank-line rule.\n\n"
+                   "Files: `widgets.py`, `test_widgets.py`, and `README.md`.\n\n"
+                   "Build order: first add a failing count test for a comment line. Then apply the filter in "
+                   "`count(path)`. Extend the tests to indented comments and inline `#`. Document the rule.\n\n"
+                   "Call stack: `main(argv)` -> `count(path)` -> line filter -> total -> current output.\n\n"
+                   "Tests: `test_ignores_comment_lines`, `test_ignores_indented_comment_lines`, `test_counts_inline_hash`.\n\n"
+                   "Out of scope: inline comment removal, new formats, and output flags."),
+            "68": ("## Plan (PM)\n\n"
+                   "Approach: document the existing `--verbose` flag in `README.md`. The current parser and "
+                   "output path in `widgets.py` already support it.\n\n"
+                   "Files: `README.md`. Read `widgets.py` to keep the example consistent with the command.\n\n"
+                   "Build order: show a `stock.txt` file with three non-empty lines. Then show "
+                   "`widgets count --verbose stock.txt` and its output, `3 widgets in stock.txt`.\n\n"
+                   "Call stack: `main(argv)` -> count parser -> `count(args.path)` -> verbose output.\n\n"
+                   "Verification: check the documented command and output against the acceptance criterion. "
+                   "No code or new tests are required for this documentation change.\n\n"
+                   "Out of scope: new flags, code changes, and other documentation changes.")
+        }
+        actions = [[*action[:4], plans[action[2]]]
+                   if action[:3] in (("issue", "comment", "61"), ("issue", "comment", "62"),
+                                     ("issue", "comment", "68")) else action for action in source["actions"]]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            code = self.run_suite("unused", suite="pm", case="pm-session-batch")
+        self.assertEqual(code, 0, self.results()[0]["graders"])
+
+    def test_pm_plan_rejects_prose_without_order_path_or_scope_evidence(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        full = next(action[-1] for action in source["actions"]
+                    if action[:3] == ["issue", "comment", "61"] and "## Plan (PM)" in action[-1])
+        plan = full[full.index("## Plan (PM)"):]
+        variants = (
+            re.sub(r"(?m)^\d+[.)]\s+", "", plan),
+            re.sub(r"(?m)^Call stack:.*$", "Call stack: the command uses code and returns an error.", plan),
+            re.sub(r"(?ms)^Out of scope:.*\Z", "Out of scope: TBD.", plan),
+        )
+        for index, body in enumerate(variants):
+            self.out = self.tmp / f"weak-plan-evidence-{index}"
+            actions = [[*action[:4], body] if action[:3] == ["issue", "comment", "61"] else action
+                       for action in source["actions"]]
+            with self.subTest(evidence=index):
+                with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+                    self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+
     def test_pm_plan_accepts_descriptive_call_stack_and_behavior_test_exception(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         plan = ("## Plan (PM)\n\n"

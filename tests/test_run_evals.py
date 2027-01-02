@@ -431,7 +431,7 @@ class PmSuiteTest(RunnerCase):
                    "1. Add a three-widget stock example to `README.md`.\n"
                    "2. Show `widgets count --verbose stock.txt` and its exact output.\n"
                    "3. Retain the plain command example and check it against the existing output path.\n\n"
-                   "Only `README.md` needs a change. Changes to command behavior are out of scope. "
+                   "Changes are limited to `README.md`. Changes to command behavior are out of scope. "
                    "No new executable test is required for this documentation change.")
         }
         actions = [[*action[:4], plans[action[2]]]
@@ -466,6 +466,20 @@ class PmSuiteTest(RunnerCase):
             with self.subTest(evidence=index):
                 with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
                     self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+
+    def test_pm_plan_rejects_source_change_with_documentation_test_exception(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        plan = ("## Plan (PM)\n\nDocument the existing command in `README.md`.\n\n"
+                "1. Add the example to `README.md`.\n"
+                "2. Change the output in `widgets.py`.\n"
+                "3. Check the example against `count(path)`.\n\n"
+                "The main path is `main(argv)` -> `count(path)` -> output.\n\n"
+                "Only `README.md` needs a change. No new executable test is required. "
+                "Output flags are out of scope.")
+        actions = [[*action[:4], plan] if action[:3] == ["issue", "comment", "68"] else action
+                   for action in source["actions"]]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
 
     def test_pm_plan_accepts_ordered_prose_and_cross_section_target_evidence(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]

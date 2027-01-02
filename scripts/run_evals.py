@@ -1212,9 +1212,13 @@ def grade_pm_session(grader, ctx):
                 current_section = None
                 introduction = [inline_approach] if inline_approach else []
                 plan_lines = [inline_approach] if inline_approach else []
+                fenced_content = []
                 content_start = index + 1 if index >= 0 else 0
                 for content_index, content in enumerate(lines[content_start:], content_start):
                     if content_index in fenced_lines:
+                        if current_section and content.strip():
+                            sections[current_section] += " " + content.strip()
+                            fenced_content.append(content.strip())
                         continue
                     plan_lines.append(content.strip())
                     section = re.fullmatch(r"\s*(?:#{1,6}\s+|\*\*)?(Approach\s+and\s+files|Approach|(?:Vertical\s+)?Slices|Build\s+order|Call\s*stack(?:\s+[^:]+)?|Main\s+path(?:\s+for[^:]+)?|Tests\s+first|Files|Tests|Verification(?:\s+for[^:]+)?|Coordination|Out\s*of\s*scope)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
@@ -1242,17 +1246,21 @@ def grade_pm_session(grader, ctx):
                     first_step = next((position for position, content in enumerate(introduction)
                                        if re.match(r"\s*\d+[.)]\s+", content)), len(introduction))
                     sections["approach"] = " ".join(introduction[:first_step])
-                plan_text = "\n".join(plan_lines)
+                plan_text = "\n".join((*plan_lines, *fenced_content))
                 files = re.findall(r"\b[A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt)\b", plan_text)
                 named_tests = re.findall(r"\btest_[A-Za-z0-9_]+\b(?!\.py\b)", plan_text)
                 changed_file_text = re.split(r"\b(?:read|review)\b", sections["files"], maxsplit=1, flags=re.I)[0]
                 changed_files = re.findall(r"\b[A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt)\b",
                                            changed_file_text)
+                file_path = r"`?([A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt))`?"
                 only_file_change = re.search(
-                    r"\bonly\s+`?([A-Za-z0-9_./-]+\.(?:py|md|json|toml|ya?ml|txt))`?\s+"
-                    r"(?:needs?|requires?)\s+(?:a\s+)?(?:change|update|edit)\b", plan_text, re.I)
+                    rf"(?:\bonly\s+{file_path}\s+(?:needs?|requires?|must)\s+(?:a\s+)?(?:change|update|edit)\b|"
+                    rf"\bchanges?\s+(?:are|is)\s+limited\s+to\s+{file_path}\b|"
+                    rf"\bthe\s+only\s+(?:changed\s+)?file\s+(?:is|will\s+be)\s+{file_path}\b)",
+                    plan_text, re.I)
                 if only_file_change:
-                    changed_files = [only_file_change[1]]
+                    changed_file = next(group for group in only_file_change.groups() if group)
+                    changed_files = [changed_file]
                 elif not changed_files:
                     changed_files = files
                 documentation_change = (re.search(r"\b(?:documentation|document)\b", plan_text, re.I)
@@ -1264,8 +1272,16 @@ def grade_pm_session(grader, ctx):
                     plan_text, re.I)
                 source_files = [path for path in changed_files
                                 if path.casefold().endswith((".py", ".js", ".ts", ".go", ".rs", ".java", ".c", ".h"))]
+                source_change_action = any(
+                    re.search(r"\b[A-Za-z0-9_./-]+\.(?:py|js|ts|go|rs|java|c|h)\b", line, re.I)
+                    and re.search(r"\b(?:add|change|edit|update|modify|remove|delete|write|create|implement|replace|refactor)\w*\b",
+                                  line, re.I)
+                    and not re.search(r"^\s*(?:no|not|never|avoid|preserve|keep|out of scope)\b|"
+                                      r"\b(?:out of scope|outside (?:this )?change|not included)\b", line, re.I)
+                    for line in plan_lines)
                 documentation_only = (changed_files and any(path.casefold().endswith(".md") for path in changed_files)
-                                      and not source_files and documentation_change and no_implementation_test)
+                                      and not source_files and not source_change_action
+                                      and documentation_change and no_implementation_test)
                 numbered_slices = re.findall(r"(?m)^\s*\d+[.)]\s+\S", plan_text)
                 ordered_prose = re.search(
                     r"\b(?:first|initially)\b.*\b(?:then|next|afterwards|finally)\b|"

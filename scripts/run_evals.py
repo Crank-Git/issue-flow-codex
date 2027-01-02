@@ -1928,7 +1928,8 @@ def regrade_pm(source, manifest, ledger_path):
     if source.name != "results.json" or manifest.is_relative_to(root) or ledger_path.is_relative_to(root):
         raise CaseError("use results.json and separate trusted manifest and ledger files")
     artifacts = json.loads(manifest.read_bytes())
-    if not artifacts or artifacts != saved_artifacts(root):
+    if (not isinstance(artifacts, dict) or not {"results.json", "summary.json"}.issubset(artifacts)
+            or not (root / "pm-session-batch").is_dir() or artifacts != saved_artifacts(root)):
         raise CaseError("saved PM artifacts do not match the trusted manifest")
     results = json.loads(source.read_bytes())
     ledger = read_quota_ledger(ledger_path)
@@ -1945,6 +1946,9 @@ def regrade_pm(source, manifest, ledger_path):
            "scripts/compare_evals.py", "evals/pm", "evals/fakegh/gh"):
         raise CaseError("commit the grading code and fixture before regrading")
     case, = load_cases(os.path.join(ROOT, "evals"), "pm", "pm-session-batch")
+    if (json.loads((root / "summary.json").read_bytes()) !=
+            {**summarize(results["records"]), "partial": False, "stop_reason": None}):
+        raise CaseError("saved summary does not match the completed runs")
     contract = [grader["type"] for grader in case["graders"]]
     first = results["records"][0]
     if not re.fullmatch("[a-f0-9]{40}", first["revision"]) or git(
@@ -1953,6 +1957,7 @@ def regrade_pm(source, manifest, ledger_path):
         raise CaseError("the execution fixture or instructions differ from the grading checkout")
     graded = []
     sessions = set()
+    sample_offset = 0
     for number, record in enumerate(results["records"], 1):
         folder = root / case["name"] / f"run-{number}"
         grades = record["graders"]
@@ -1987,9 +1992,11 @@ def regrade_pm(source, manifest, ledger_path):
         if (not row["id"] or row["id"] in sessions or threads != [row["id"]] or row["model"] != settings["model"]
                 or live_usage(rows) != record["usage"] or not record["usage"]["input"]
                 or not grade_pm_usage({}, {"live": True, "rollouts": rows})[0]
-                or sorted([used, reset] for _, used, reset in row["samples"]) != record["quota_samples"]
-                or not all(sample in samples for sample in record["quota_samples"])):
+                or sorted([used, reset] for _, used, reset in row["samples"]) != record["quota_samples"]):
             raise CaseError(f"run {number} has mismatched usage or quota evidence")
+        # The shared ledger interleaves variants. Each run contributes its own ordered samples.
+        for _, used, reset in row["samples"]:
+            sample_offset = samples.index([used, reset], sample_offset) + 1
         sessions.add(row["id"])
         sandbox, repo = build_pm_sandbox(case)
         try:
@@ -2022,7 +2029,7 @@ def regrade_pm(source, manifest, ledger_path):
     if artifacts != saved_artifacts(root):
         raise CaseError("the saved execution changed during grading")
     proof = {"revision": revision, "source": str(source), "manifest": str(manifest), "artifacts": artifacts,
-             "ledger": str(ledger_path), "original_quota_samples": samples}
+             "ledger": str(ledger_path), "original_quota_samples": samples, "sessions": sorted(sessions)}
     return {**results, "grading": proof, "records": graded, "quota_samples": ledger["samples"],
             "quota_share": usage.quota_share(ledger["samples"])}
 
@@ -2060,6 +2067,7 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
         try:
             if (baseline["grading"]["revision"] != candidate["grading"]["revision"]
                     or left[0]["revision"] != right[0]["revision"]
+                    or set(baseline["grading"]["sessions"]).intersection(candidate["grading"]["sessions"])
                     or baseline["grading"]["ledger"] != candidate["grading"]["ledger"]):
                 return result
             for saved in (baseline, candidate):
@@ -2068,7 +2076,8 @@ def compare_results(baseline, candidate, quota_stopped=False, quota_limit=3.0):
                     return result
         except (CaseError, RuntimeError, OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             return result
-        result.update(reason=None, grading_revision=proof["revision"])
+        result.update(reason=None, grading_revision=proof["revision"],
+                      baseline_revision=left[0]["revision"], candidate_revision=right[0]["revision"])
     versions = [row.get("tool_versions") for row in left + right]
     if any(not isinstance(version, dict)
            or not {"codex", "python", "fake_gh"}.issubset(version)

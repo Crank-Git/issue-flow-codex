@@ -19,6 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import run_evals  # noqa: E402
+import compare_evals  # noqa: E402
 
 
 class InstructionOverlayTests(unittest.TestCase):
@@ -313,14 +314,17 @@ class InstructionOverlayTests(unittest.TestCase):
         self.assertNotEqual(baseline["variant"], candidate["variant"])
         self.assertEqual(baseline["case"], candidate["case"])
 
-    def save_pm_execution(self, *extra):
+    def save_pm_execution(self, *extra, status_body=None):
         home = self.tmp / "operator"
-        (home / ".codex").mkdir(parents=True)
+        (home / ".codex").mkdir(parents=True, exist_ok=True)
         auth = home / ".codex/auth.json"
         auth.write_text('{"token":"test"}')
         os.environ["HOME"] = str(home)
         actions = self.tmp / "actions.json"
         case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        if status_body:
+            case["actions"].append(["issue", "create", "--label", "flow:status", "--title",
+                                    "issue-flow: session status — @eval-bot", "--body", status_body])
         actions.write_text(json.dumps(case["actions"]))
         record_path = self.tmp / "fake-record.json"
         os.environ["IFE_CODEX"] = shlex.join([
@@ -405,6 +409,50 @@ class InstructionOverlayTests(unittest.TestCase):
         manifest.write_text(json.dumps(hashes()))
         self.assertEqual(run_evals.main([*args, "--out", str(self.tmp / "bad")]), 2)
         self.assertFalse((self.tmp / "bad").exists())
+
+    def test_regrade_preserves_an_invalid_status_gate_across_three_matched_runs(self):
+        paths = []
+        ledger = self.tmp / "quota.json"
+        for variant in ("baseline", "candidate"):
+            wrong = ("<!-- issue-flow:status:start -->\nSession digest.\n"
+                     "<!-- issue-flow:convergence --> gates: 0.\n<!-- issue-flow:status:end -->")
+            expected = int(variant == "candidate")
+            result, out, _, _, _ = self.save_pm_execution(
+                "--pm-model", "gpt-test", "--instruction-variant", variant, status_body=wrong if expected else None)
+            self.assertEqual(result, expected)
+            source = out.rename(self.tmp / variant)
+            saved = json.loads((source / "results.json").read_text())
+            case = source / "pm-session-batch"
+            # The fake always returns the same session ID. Give the six fixtures separate execution identities.
+            for number in (1, 2, 3):
+                folder = case / f"run-{number}"
+                if number > 1:
+                    shutil.copytree(case / "run-1", folder)
+                for path in (folder / "codex-stdout.jsonl", folder / "rollouts/rollout-root.jsonl"):
+                    path.write_text(path.read_text().replace('"' + variant + '-1"', '"root"').replace(
+                        '"root"', f'"{variant}-{number}"'))
+                row = {**saved["records"][0], "run": number}
+                (folder / "record.json").write_text(json.dumps(row))
+                if number > 1:
+                    saved["records"].append(row)
+            saved["quota_samples"] = [[0.5, 1795000000]] + [[1.0, 1795000000]] * (6 if expected else 3)
+            (source / "results.json").write_text(json.dumps(saved))
+            (source / "summary.json").write_text(json.dumps(
+                {**run_evals.summarize(saved["records"]), "partial": False, "stop_reason": None}))
+            ledger.write_text(json.dumps({"id": "pilot", "weekly_window_minutes": 10080,
+                                         "samples": [[0.5, 1795000000]] + [[1.0, 1795000000]] * 6}))
+            manifest = self.tmp / f"{variant}.json"
+            manifest.write_text(json.dumps(run_evals.saved_artifacts(source)))
+            dest = self.tmp / (variant + "-graded")
+            self.assertEqual(run_evals.main(["--regrade-pm", str(source / "results.json"),
+                                             "--source-manifest", str(manifest), "--quota-ledger", str(ledger),
+                                             "--out", str(dest)]), expected)
+            paths.append(str(dest / "results.json"))
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(compare_evals.main(paths), 1)
+        self.assertEqual(json.loads(output.getvalue())["reason"], "candidate fails a required grader")
+        (dest / "pm-session-batch/run-1/record.json").write_text("{}")
+        self.assertEqual(compare_evals.main(paths), 2)
 
     def test_live_pm_starts_with_coherent_git_and_evidence_heads(self):
         home = self.tmp / "operator"

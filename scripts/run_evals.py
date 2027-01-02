@@ -1248,17 +1248,24 @@ def grade_pm_session(grader, ctx):
                 documentation_only = (changed_files and any(path.casefold().endswith(".md") for path in changed_files)
                                       and not source_files and documentation_change and no_implementation_test)
                 numbered_slices = re.findall(r"\b\d+[.)]\s+\S", sections["slices"])
+                ordered_prose = re.search(
+                    r"\b(?:first|initially)\b.*\b(?:then|next|afterwards|finally)\b|"
+                    r"[.!?]\s*(?:then|next|afterwards|finally)\b",
+                    sections["slices"], re.I)
                 approach_has_target = re.search(
                     r"`[^`\n]+`|\b[A-Za-z_]\w*\([^()\n]*\)|\b[\w.-]+\.(?:py|md|json|toml|ya?ml|txt)\b",
-                    sections["approach"])
+                    " ".join(sections[name] for name in ("approach", "files", "callstack")))
                 main_path_hops = sections["callstack"].count("->") + sections["callstack"].count("→")
+                main_path_target = re.search(r"`[^`\n]+`|\b[A-Za-z_]\w*\([^()\n]*\)", sections["callstack"])
                 scope_words = re.findall(r"\b[A-Za-z][A-Za-z0-9_-]*\b", sections["outofscope"])
                 scope_words = [word for word in scope_words
                                if word.casefold() not in {"a", "an", "and", "for", "in", "of", "on", "or", "the", "to"}]
                 concrete = all(sections[name].strip() and not re.fullmatch(
                     r"(?:tbd|todo|tbc|n/?a|placeholder|to be (?:determined|decided)|\.{3})[\s.!?]*",
                     sections[name].strip(), re.I) for name in required)
-                evidence = approach_has_target and len(numbered_slices) >= 2 and main_path_hops >= 2 and len(scope_words) >= 3
+                ordered_steps = len(numbered_slices) >= 2 or ordered_prose
+                evidence = (approach_has_target and ordered_steps and main_path_hops >= 2
+                            and main_path_target and len(scope_words) >= 3)
                 if concrete and evidence and files and (named_tests or documentation_only):
                     plan_found = True
                     break

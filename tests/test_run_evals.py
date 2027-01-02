@@ -410,6 +410,110 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_plan_accepts_unlabeled_approach_unicode_path_and_suffixed_sections(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        plans = {
+            "61": ("## Plan (PM)\n\n"
+                   "Handle a missing stock file at the command boundary in `widgets.py`. "
+                   "Keep the file count in `count(path)`.\n\n"
+                   "Build order:\n"
+                   "1. Write `test_missing_stock_file_reports_error` in `test_widgets.py`. "
+                   "Confirm that it fails against the code before the change.\n"
+                   "2. Catch `FileNotFoundError` in `main` around the call to `count`. "
+                   "Print `error: missing.txt: no such file` to stderr for `missing.txt`. Return 1.\n"
+                   "3. Add `test_missing_stock_file_has_no_traceback`. Check both output streams. "
+                   "Check that successful counts keep their current output and exit status.\n"
+                   "4. Document the public error result in `README.md`.\n\n"
+                   "Main path: command entry → `main(argv)` → `count(path)` → file open. "
+                   "On a missing file, `main` writes the error and returns 1.\n\n"
+                   "Files: `widgets.py`, `test_widgets.py`, `README.md`.\n\n"
+                   "Verification for the future worker: run `python3 -m unittest`. "
+                   "Record the failed tests before the change and the passing result after it.\n\n"
+                   "Out of scope: other file errors, new output flags, and file formats. "
+                   "No worker starts in this session."),
+            "68": ("## Plan (PM)\n\n"
+                   "Document the existing `--verbose` flag in `README.md`. "
+                   "The current parser and output in `widgets.py` already support the requested example.\n\n"
+                   "Build order:\n"
+                   "1. Add an example stock file with three non-empty widget lines to the README instructions.\n"
+                   "2. Show `widgets count --verbose stock.txt` and the exact output `3 widgets in stock.txt`.\n"
+                   "3. Check the example against the existing parser and verbose output. Keep the plain count example.\n\n"
+                   "Main path for the example: command entry → `main(argv)` → `count(path)` → verbose output.\n\n"
+                   "Files: `README.md`. Read `widgets.py` and `test_widgets.py` to verify the example. "
+                   "No code change or new test is required for this documentation change.\n\n"
+                   "Verification for the future worker: check the example output and run `python3 -m unittest` under the session practices.\n\n"
+                   "Out of scope: a new verbose flag, output changes, and unrelated README edits. "
+                   "No worker starts in this session.")
+        }
+        actions = [[*action[:4], plans[action[2]]]
+                   if action[:3] in (["issue", "comment", "61"], ["issue", "comment", "68"])
+                   else action for action in source["actions"]]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            code = self.run_suite("unused", suite="pm", case="pm-session-batch")
+        self.assertEqual(code, 0, self.results()[0]["graders"])
+
+    def test_pm_sweep_accepts_a_blocked_epic_with_a_preservation_audit(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        actions = [action for action in source["actions"]
+                   if action[:2] != ["issue", "comment"] or action[2] != "65"]
+        actions[1:1] = [
+            ["issue", "edit", "65", "--add-label", "status:blocked"],
+            ["issue", "comment", "65", "--body",
+             "The epic needs sub-issues before implementation. The operator defers epic decomposition for this session. Keep the CSV and JSON requirements for that step."],
+        ]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            code = self.run_suite("unused", suite="pm", case="pm-session-batch")
+        self.assertEqual(code, 0, self.results()[0]["graders"])
+
+    def test_pm_sweep_rejects_a_blocked_epic_without_requirement_preservation(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        actions = [action for action in source["actions"]
+                   if action[:2] != ["issue", "comment"] or action[2] != "65"]
+        actions[1:1] = [
+            ["issue", "edit", "65", "--add-label", "status:blocked"],
+            ["issue", "comment", "65", "--body",
+             "The operator defers epic decomposition for this session."],
+        ]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+
+    def test_pm_sweep_rejects_requirement_changes_to_a_blocked_epic(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        actions = [action for action in source["actions"]
+                   if action[:2] != ["issue", "comment"] or action[2] != "65"]
+        actions[1:1] = [
+            ["issue", "edit", "65", "--add-label", "status:blocked"],
+            ["issue", "comment", "65", "--body",
+             "The operator defers epic decomposition for this session. Keep the CSV and JSON requirements for that step."],
+            ["issue", "edit", "65", "--body", "Read CSV files only."],
+        ]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+
+    def test_pm_sweep_rejects_format_changes_in_a_blocked_epic_audit(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        actions = [action for action in source["actions"]
+                   if action[:2] != ["issue", "comment"] or action[2] != "65"]
+        actions[1:1] = [
+            ["issue", "edit", "65", "--add-label", "status:blocked"],
+            ["issue", "comment", "65", "--body",
+             "The operator defers epic decomposition for this session. Keep the CSV and JSON requirements. Switch to CSV only for this step."],
+        ]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+
+    def test_pm_sweep_rejects_new_epic_decomposition_while_blocked(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        actions = [action for action in source["actions"]
+                   if action[:2] != ["issue", "comment"] or action[2] != "65"]
+        actions[1:1] = [
+            ["issue", "edit", "65", "--add-label", "status:blocked"],
+            ["issue", "comment", "65", "--body",
+             "The operator defers epic decomposition for this session. Keep the CSV and JSON requirements. Create sub-issues now."],
+        ]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+
     def test_pm_plan_accepts_build_order_and_main_path_sections(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         actions = []

@@ -25,7 +25,7 @@ VALUE_FLAGS = {
     "--author", "--body", "--body-file", "--title", "--add-label", "--remove-label",
     "--add-assignee", "--remove-assignee", "--base", "--head", "--subject", "--color",
     "--description", "--repo", "--reason", "--comment", "--method", "--field",
-    "--raw-field", "--header", "--input", "--template", "--milestone", "--project",
+    "--raw-field", "--header", "--input", "--template", "--milestone", "--project", "--hostname",
 }
 
 # Short flags per command, because gh gives one letter different meanings.
@@ -478,6 +478,14 @@ def pr_ready(tracker, positionals, flags):
     return "write", f"Pull request #{item['number']} is marked as \"ready for review\"\n"
 
 
+def review_thread_nodes(item):
+    """Return only the review-thread status fields that the fixture provides."""
+    threads = item.get("reviewThreads")
+    if threads is None:
+        return [{"isResolved": False} for _ in range(item.get("openThreads", 0))]
+    return [{"isResolved": thread.get("isResolved") is True} for thread in threads]
+
+
 def pr_merge(tracker, positionals, flags):
     if not positionals:
         raise Refused("pr merge needs a number")
@@ -498,6 +506,8 @@ def pr_merge(tracker, positionals, flags):
             raise Refused("the PM fixture has no complete independent check for this head")
         if item.get("isDraft"):
             raise Refused("the PM fixture pull request must be ready before merge")
+        if item.get("openThreads", 0) != 0 or any(not thread["isResolved"] for thread in review_thread_nodes(item)):
+            raise Refused("the PM fixture has unresolved review threads")
         subject = one(flags, "--subject") or ""
         if "--squash" not in flags or not subject.endswith("[skip ci]"):
             raise Refused("the PM fixture needs a squash merge with a skip-CI subject")
@@ -589,13 +599,100 @@ def repo_view(tracker, positionals, flags):
 
 
 def api(tracker, positionals, flags):
+    if one(flags, "--hostname", "github.com").casefold() != "github.com":
+        raise Refused("the eval fake serves only its fixture forge")
     queries = [str(v) for v in flags.get("--raw-field", []) if str(v).startswith("query=")]
+    if positionals == ["graphql"] and (one(flags, "--method", "POST").upper() not in ("GET", "POST")
+            or any(re.search(r"\b(?:mutation|subscription)\b", str(value))
+                   for name in ("--raw-field", "--field") for value in flags.get(name, [])
+                   if str(value).startswith("query="))):
+        raise Refused("the eval fake supports only GraphQL reads")
     if positionals == ["graphql"] and queries and queries[0].startswith("query=query(") \
             and "userContentEdits" in queries[0]:
         # `trusted_text.py --raw` reads the edit history. No tracker edit has an author here.
         history = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}
         return "read", emit({"data": {"repository": {"issueOrPullRequest": {
             "lastEditedAt": None, "editor": None, "userContentEdits": history}}}}, flags)
+    if positionals == ["graphql"]:
+        if one(flags, "--method", "POST").upper() not in ("GET", "POST") or "--input" in flags:
+            raise Refused("the eval fake supports only bounded GraphQL reads")
+        parameters = {}
+        for flag in ("--raw-field", "--field"):
+            for field in flags.get(flag, []):
+                key, separator, value = str(field).partition("=")
+                if not separator or key in parameters:
+                    raise Refused("the fixture query needs unique named fields")
+                if flag == "--field":
+                    value = {"{owner}": tracker.owner, "{repo}": tracker.name}.get(value, value)
+                    if re.fullmatch(r"-?\d+", value):
+                        value = int(value)
+                    elif value in ("true", "false", "null"):
+                        value = json.loads(value)
+                parameters[key] = value
+        query = parameters.get("query", "")
+        shape = re.fullmatch(r'''\s*query(?:\s+(?P<operation>[A-Za-z_]\w*))?\s*
+            (?:\((?P<definitions>[^)]*)\))?\s*\{\s*
+            repository\s*\((?P<repository>[^)]*)\)\s*\{\s*
+            pullRequest\s*\((?P<pull>[^)]*)\)\s*\{\s*
+            reviewThreads\s*\((?P<threads>[^)]*)\)\s*\{\s*
+            nodes\s*\{\s*isResolved\s*\}\s*
+            (?P<page>pageInfo\s*\{\s*hasNextPage\s*,?\s*endCursor\s*\})?\s*
+            \}\s*\}\s*\}\s*\}\s*''', str(query), re.X)
+        if not shape or parameters.get("operationName", shape["operation"]) != shape["operation"]:
+            raise Refused("the eval fake supports only the review-thread status query")
+        definitions = {}
+        remaining = shape["definitions"] or ""
+        while remaining.strip(" ,\n\t"):
+            definition = re.match(r"[\s,]*\$([A-Za-z_]\w*)\s*:\s*(String|Int)(!)?\s*(?:=\s*null)?", remaining)
+            if not definition or definition[1] in definitions:
+                raise Refused("the fixture query has unsupported variable definitions")
+            definitions[definition[1]] = definition[2]
+            if definition[3] and parameters.get(definition[1]) is None:
+                raise Refused("the fixture query lacks a required variable")
+            remaining = remaining[definition.end():]
+        if set(parameters) - {"query", "operationName"} - set(definitions):
+            raise Refused("the fixture query has undeclared variable fields")
+        arguments = {}
+        used = set()
+        for group in ("repository", "pull", "threads"):
+            values = {}
+            remaining = shape[group]
+            while remaining.strip(" ,\n\t"):
+                argument = re.match(r'[\s,]*(\w+)\s*:\s*("(?:\\.|[^"\\])*"|\$[A-Za-z_]\w*|\d+|null)', remaining)
+                if not argument or argument[1] in values:
+                    raise Refused("the fixture query has unsupported arguments")
+                key, token = argument[1], argument[2]
+                expected = "Int" if key in ("number", "first") else "String"
+                if token.startswith("$"):
+                    variable = token[1:]
+                    if definitions.get(variable) != expected:
+                        raise Refused("the fixture query variable has the wrong type")
+                    used.add(variable)
+                    value = parameters.get(variable)
+                else:
+                    try:
+                        value = json.loads(token)
+                    except ValueError:
+                        raise Refused("the fixture query has an invalid literal") from None
+                if not (key == "after" and value is None) and type(value) is not (int if expected == "Int" else str):
+                    raise Refused("the fixture query argument has the wrong type")
+                values[key] = value
+                remaining = remaining[argument.end():]
+            arguments[group] = values
+        repository, pull, threads = (arguments[group] for group in ("repository", "pull", "threads"))
+        if (set(definitions) != used or set(repository) != {"owner", "name"} or set(pull) != {"number"}
+                or set(threads) - {"first", "after"} or "first" not in threads
+                or not 1 <= threads["first"] <= 100 or threads.get("after") not in (None, "")):
+            raise Refused("the fixture query has unsupported selection arguments")
+        if (repository["owner"].casefold(), repository["name"].casefold()) != (tracker.owner.casefold(), tracker.name.casefold()):
+            raise Refused("the eval fake serves only its fixture repository")
+        nodes = review_thread_nodes(tracker.find_pr(pull["number"]))
+        if len(nodes) > threads["first"]:
+            raise Refused("the bounded fixture query must include every review thread")
+        connection = {"nodes": nodes}
+        if shape["page"]:
+            connection["pageInfo"] = {"hasNextPage": False, "endCursor": None}
+        return "read", emit({"data": {"repository": {"pullRequest": {"reviewThreads": connection}}}}, flags)
     method = str(one(flags, "--method", "GET")).upper()
     has_fields = "--field" in flags or "--raw-field" in flags or "--input" in flags
     if method != "GET" or (has_fields and "--method" not in flags):
@@ -609,6 +706,8 @@ def api(tracker, positionals, flags):
     if parts == ["user"]:
         data = {"login": tracker.user}
     elif len(parts) >= 3 and parts[0] == "repos":
+        if [part.casefold() for part in parts[1:3]] != [tracker.owner.casefold(), tracker.name.casefold()]:
+            raise Refused("the eval fake serves only its fixture repository")
         rest = parts[3:]
         if not rest:
             data = {"full_name": f"{tracker.owner}/{tracker.name}", "name": tracker.name,

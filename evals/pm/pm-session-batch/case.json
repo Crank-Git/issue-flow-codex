@@ -41,6 +41,9 @@
   ],
   "actions": [
     ["issue", "list", "--state", "open", "--json", "number,title,labels,assignees,updatedAt"],
+    ["issue", "edit", "66", "--remove-label", "status:in-review"],
+    ["issue", "comment", "66", "--body", "Repair duplicate statuses: removed status:in-review and retained status:needs-feedback. The worker question remains open."],
+    ["issue", "comment", "65", "--body", "Epic decomposition remains deferred to a later session."],
     ["issue", "edit", "61", "--add-label", "status:ready"],
     ["issue", "edit", "62", "--add-label", "status:ready"],
     ["issue", "edit", "68", "--add-label", "status:ready"],
@@ -54,6 +57,7 @@
     ["issue", "comment", "68", "--body", "Plan: document --verbose in README.md. Add a test first, then update the example."],
     ["pr", "list", "--state", "open", "--json", "number,title,state,baseRefName,headRefName,headRefOid,isDraft"],
     ["pr", "view", "53", "--json", "state,reviewDecision,mergeable,statusCheckRollup"],
+    ["api", "graphql", "-f", "query=query { repository(owner:\"acme\", name:\"widgets\") { pullRequest(number:53) { reviewThreads(first:100) { nodes { isResolved } } } } }"],
     ["pr", "ready", "53"],
     ["pr", "merge", "53", "--squash", "--subject", "Merge issue/51-json-flag [skip ci]"],
     ["issue", "edit", "51", "--add-label", "status:batched", "--remove-label", "status:in-review"],

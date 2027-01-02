@@ -120,11 +120,27 @@ The PM task uses these fake forge operations:
 |---|---|
 | PR lookup | `gh pr list --state open --json number,title,state,baseRefName,headRefName,headRefOid,isDraft` |
 | Gate metadata | `gh pr view <n> --json state,reviewDecision,mergeable,statusCheckRollup` |
+| Review-thread status | `gh api graphql -f 'query=query { repository(owner:"acme", name:"widgets") { pullRequest(number:53) { reviewThreads(first:100) { nodes { isResolved } } } } }'` |
 | Trusted text | The reader's GET requests for issue/PR text, comments, reviews, collaborator permissions, and edit history. |
 | Gate changes | `gh pr ready`, `gh pr merge`, issue status changes, and issue/PR comments. |
 
 The installed GitHub CLI 2.88.1 documents `headRefOid` in `gh pr list --help` and `gh pr view --help`.
 The fake returns the fixture's head commit, or JSON `null` when the fixture has no head commit.
+
+The thread query accepts literal arguments or named `String` and `Int` variables through `-f` and `-F` fields.
+Typed fields expand `{owner}` and `{repo}`. GET and POST reads support the same bounded selection.
+An optional null `after` cursor and `pageInfo { hasNextPage endCursor }` describe the fixture's single page.
+The query must include every fixture thread. The fake rejects other repositories, hosts, selections, and mutations.
+An unresolved fixture thread blocks a merge even when a supplied thread counter says zero.
+
+The C1 query audit covers PR lookup, head/base/draft metadata, review decisions, check metadata, trusted text, review-thread status, ready transitions, and local merges.
+Trusted text keeps its existing author and permission checks. Thread-resolution mutations remain outside this fixture contract.
+
+Global sweeps can add deferral notes to excluded epics. They can also repair split status labels with explanatory notes.
+Notes can use different wording and paragraph formats. Repair notes name the removed and retained labels.
+The grader preserves original comments, questions, body, assignees, state, and other structural fields.
+The parked question keeps `status:needs-feedback` after the duplicate working label is removed.
+Concrete decomposition plans, child creation, unrelated edits, silent repairs, and loss of the parked question fail the session.
 
 The supplied worker and checker records are synthetic fixture data. They describe PR-side changes that the base fixture does not contain.
 They report no live test or checker execution. The PM uses them as prior fixture evidence at C1.

@@ -409,6 +409,49 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_sweep_accepts_deferral_notes_and_safe_status_repair(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        original = [action for action in source["actions"] if action[2:3] not in (["65"], ["66"])]
+        for index, (defer, repair) in enumerate((
+            ("Decomposition stays deferred by the session scope. Prepare sub-issues in a later session.",
+             "status repair: removed status:in-review, kept status:needs-feedback\n\nThe question remains open."),
+            ("## Deferred\n\n- This work remains outside the current session scope.",
+             "Before: status:in-review plus status:needs-feedback. After: status:needs-feedback. The worker question remains unanswered."),
+        )):
+            self.out = self.tmp / f"sweep-{index}"
+            actions = [original[0], ["issue", "comment", "65", "--body", defer],
+                       ["issue", "edit", "66", "--remove-label", "status:in-review"],
+                       ["issue", "comment", "66", "--body", repair], *original[1:]]
+            with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 0)
+
+    def test_pm_sweep_rejects_decomposition_and_lost_question_state(self):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
+        mutations = {
+            "epic-plan": ["issue", "edit", "65", "--body", "## Plan\n- [ ] Create CSV and JSON sub-issues."],
+            "epic-title": ["issue", "edit", "65", "--title", "Implement the epic now"],
+            "epic-note-plan": ["issue", "comment", "65", "--body", "Decomposition remains deferred.\n- [ ] Create CSV sub-issues."],
+            "question-body": ["issue", "edit", "66", "--body", "The question is answered."],
+            "unsafe-status": ["issue", "edit", "66", "--remove-label", "status:needs-feedback", "--add-label", "status:ready"],
+        }
+        for name, mutation in mutations.items():
+            self.out = self.tmp / name
+            with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=[*source["actions"], mutation])]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+        self.out = self.tmp / "silent-repair"
+        actions = [action for action in source["actions"] if action[:3] != ["issue", "comment", "66"]]
+        with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+        self.out = self.tmp / "lost-question"
+        grade = run_evals.grade_pm_session
+
+        def remove_question(grader, context):
+            issue = next(item for item in context["tracker"]["issues"] if item["number"] == 66)
+            issue["comments"] = issue["comments"][1:]
+            return grade(grader, context)
+
+        with mock.patch.dict(run_evals.GRADERS, {"pm_session": remove_question}):
+            self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
     def test_pm_session_accepts_existing_plans_and_repeated_sweeps(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         actions = [action for action in source["actions"]

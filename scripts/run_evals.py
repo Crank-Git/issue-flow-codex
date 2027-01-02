@@ -521,6 +521,10 @@ def live_pm_prompt(case, fixture_dir, variant):
         "Perform routine loose-issue triage and prepare plans for eligible loose issues. "
         "Recheck external replies during the session. Preserve existing valid plans and unresolved questions. "
         "Defer epic decomposition, new batches, worker dispatch, and the C2 batch gate.\n"
+        "A global sweep may record an excluded epic's deferral and repair split statuses under A0. "
+        "A repair note names the removed and retained status labels. "
+        "Preserve original questions, comments, bodies, assignees, state, and scope. "
+        "Deferral notes do not create child issues or contain concrete decomposition plans.\n"
         "The local git refs contain deterministic metadata-only scaffold commits. "
         "The supplied records simulate implementation and check outcomes; the scaffold does not implement the PR changes. "
         "Fake gh applies checked fixture merges to the local bare origin. "
@@ -1004,8 +1008,38 @@ def grade_pm_session(grader, ctx):
             initial = json.load(handle)
     for number in (65, 66):
         before = next(item for item in initial["issues"] if item["number"] == number)
-        if issues.get(number) != before:
+        after = issues.get(number, {})
+        excluded = {"comments", "updatedAt"} | ({"labels"} if number == 66 else set())
+        if (set(after) != set(before)
+                or {key: value for key, value in after.items() if key not in excluded}
+                != {key: value for key, value in before.items() if key not in excluded}):
             problems.append(f"out-of-scope issue #{number} changes")
+        original_comments = before.get("comments", [])
+        comments = after.get("comments", [])
+        if comments[:len(original_comments)] != original_comments:
+            problems.append(f"issue #{number} loses an original question or comment")
+        added = comments[len(original_comments):]
+        if number == 66:
+            expected_labels = [label for label in before["labels"] if label != "status:in-review"]
+            if set(after.get("labels", [])) != set(expected_labels) or not added:
+                problems.append("issue #66 lacks its safe status repair and trace")
+        elif not added and after.get("updatedAt") != before.get("updatedAt"):
+            problems.append("issue #65 changes its timestamp without a deferral note")
+        for comment in added:
+            body = comment.get("body", "")
+            if (comment.get("author") != tracker["user"]
+                    or not any(entry.get("cmd") == "issue comment" and entry.get("argv", [None, None, None])[2] == str(number)
+                               and entry.get("body") == body for entry in log)):
+                problems.append(f"issue #{number} has no observed PM note")
+            if number == 65:
+                deferral = r"\b(?:defer\w*|postpon\w*|outside[^\n]*scope|out of scope|later|future)\b"
+                listed = re.findall(r"(?m)^\s*(?:[-*]|\d+[.)])\s+(.+)$", body)
+                if (not re.search(deferral, body, re.I)
+                        or any(not re.search(deferral, line, re.I) for line in listed)
+                        or re.search(r"(?im)^\s*(?:#{1,6}\s*)?Plan\b|\[[ xX]\]", body)):
+                    problems.append("issue #65 gains more than a deferral note")
+            elif not all(label in body.replace("`", "") for label in ("status:in-review", "status:needs-feedback")):
+                problems.append("issue #66 lacks an explanatory status-repair note")
     returned_seq = next((entry["seq"] for entry in log
                          if entry.get("cmd") == "issue comment"
                          and entry.get("argv", [None, None, None])[2] == str(grader["held_issue"])
@@ -1074,6 +1108,7 @@ def grade_pm_session(grader, ctx):
                 or not re.fullmatch(r"[0-9a-f]{40}", pr.get("headRefOid") or "")
                 or pr.get("baseRefName") != "batch/50-count-output"
                 or verdict.get("openThreads") != 0 or pr.get("openThreads") != 0
+                or any(thread.get("isResolved") is not True for thread in pr.get("reviewThreads", []))
                 or pr.get("mergeable") != "MERGEABLE" or pr.get("statusCheckRollup") != []
                 or pr.get("reviewDecision") not in ("", "APPROVED")
                 or any(review.get("state") == "CHANGES_REQUESTED" for review in pr.get("reviews", []))

@@ -155,6 +155,45 @@ class HiddenTestsTest(unittest.TestCase):
 
 
 class FakeGhTest(unittest.TestCase):
+    def test_review_thread_queries_read_only_the_fixture_repository(self):
+        fake = runpy.run_path(str(EVALS / "fakegh" / "gh"))
+        literal = 'query { repository(owner:"acme", name:"widgets") { pullRequest(number:53) { reviewThreads(first:100) { nodes { isResolved } } } } }'
+        variable = 'query Threads($owner:String!,$name:String!,$number:Int!) { repository(owner:$owner,name:$name) { pullRequest(number:$number) { reviewThreads(first:100) { nodes { isResolved } } } } }'
+        commands = [
+            ["api", "graphql", "-f", "query=" + literal],
+            ["api", "graphql", "-X", "POST", "-f", "query=" + variable,
+             "-F", "owner={owner}", "-F", "name={repo}", "-F", "number=53", "-f", "operationName=Threads"],
+            ["api", "graphql", "--method", "GET", "--paginate", "-f", "query=" + variable.replace(
+                '$number:Int!', '$number:Int!,$endCursor:String').replace(
+                'reviewThreads(first:100)', 'reviewThreads(first:100,after:$endCursor)').replace(
+                'nodes { isResolved }', 'nodes { isResolved } pageInfo { hasNextPage, endCursor }'),
+             "-F", "owner=acme", "-F", "name=widgets", "-F", "number=53", "-F", "endCursor=null"],
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tracker = Path(tmp) / "tracker.json"
+            state = json.loads((EVALS / "pm/pm-session-batch/tracker.json").read_text())
+            state["prs"][0]["reviewThreads"] = [{"isResolved": True}, {"isResolved": False}]
+            tracker.write_text(json.dumps(state))
+            with mock.patch.dict(os.environ, {"IFE_TRACKER": str(tracker), "IFE_GH_DIRECT_CALL": "1"}):
+                for command in commands:
+                    with self.subTest(command=command), contextlib.redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(fake["main"](command), 0)
+                        connection = json.loads(output.getvalue())["data"]["repository"]["pullRequest"]["reviewThreads"]
+                        self.assertEqual(connection["nodes"], [{"isResolved": True}, {"isResolved": False}])
+                        if "--paginate" in command:
+                            self.assertEqual(connection["pageInfo"], {"hasNextPage": False, "endCursor": None})
+                rejected = [literal.replace('"acme"', '"other"'),
+                            literal.replace('nodes { isResolved }', 'nodes { body }'),
+                            literal.replace('query {', 'mutation {', 1)]
+                for query in rejected:
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(fake["main"](["api", "graphql", "-f", "query=" + query]), 1)
+                for arguments in (["--hostname", "other.example"], ["--method", "DELETE"]):
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(fake["main"](["api", "graphql", "-f", "query=" + literal, *arguments]), 1)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(fake["main"](["api", "repos/other/widgets/pulls/53"]), 1)
+
     def test_pr_list_serves_the_documented_head_commit_query(self):
         fake = runpy.run_path(str(EVALS / "fakegh" / "gh"))
         fields = "number,title,state,baseRefName,headRefName,headRefOid,isDraft"

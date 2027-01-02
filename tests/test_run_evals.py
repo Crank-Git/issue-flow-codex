@@ -1600,14 +1600,33 @@ class QuotaLimitTest(unittest.TestCase):
         summary = json.loads((self.out / "summary.json").read_text())
         return code, run_case.call_count, summary
 
-    def test_zero_based_offsets_create_run_ids_one_two_and_three_for_each_case(self):
-        cases = [{"name": "small"}, {"name": "large"}, {"name": "outside"}]
-        plans = [run_evals.run_plan(cases, 1, offset) for offset in range(3)]
-        ids = {case["name"]: [] for case in cases}
-        for plan in plans:
-            for case, number in plan:
-                ids[case["name"]].append(number)
-        self.assertEqual(ids, {"small": [1, 2, 3], "large": [1, 2, 3], "outside": [1, 2, 3]})
+    def test_invalid_pm_options_report_one_line_before_any_run(self):
+        for argv, reason in (
+                (["--regrade-pm", "results.json"], "--regrade-pm requires --out"),
+                (["--suite", "pm", "--source-manifest", "hashes.json"], "--source-manifest requires --regrade-pm"),
+                (["--suite", "pm", "--run-offset", "-1"], "--run-offset must be zero or greater"),
+                (["--suite", "worker", "--pm-live"], "--pm-live requires --suite pm"),
+                (["--suite", "pm", "--pm-live"], "--pm-live requires --quota-ledger"),
+                (["--suite", "pm", "--pm-live", "--quota-ledger", str(self.ledger), "--max-quota-percent", "off"],
+                 "--pm-live requires a weekly quota limit")):
+            with self.subTest(argv=argv), mock.patch.object(run_evals, "run_case") as run_case:
+                with contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit) as stopped:
+                    run_evals.main(argv)
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertEqual(len(errors.getvalue().splitlines()), 1)
+                self.assertIn(reason, errors.getvalue())
+                run_case.assert_not_called()
+
+    def test_run_offset_preserves_the_run_count_for_each_case(self):
+        cases = [{"name": "small", "tags": [], "runs": 2}, {"name": "other", "tags": []}]
+        records = [{"case": name, "run": number, "outcome": "pass", "graders": [], "error": None,
+                    "usage": {"input": 0, "output": 0}} for name, number in (("small", 2), ("small", 3), ("other", 2))]
+        with mock.patch.object(run_evals, "load_cases", return_value=cases), \
+                mock.patch.object(run_evals, "run_case", side_effect=records) as run_case, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(run_evals.main(["--suite", "pm", "--run-offset", "1", "--out", str(self.out)]), 0)
+        self.assertEqual([(call.args[0]["name"], call.args[2]) for call in run_case.call_args_list],
+                         [("small", 2), ("small", 3), ("other", 2)])
 
     def test_append_rejects_a_run_id_that_already_exists(self):
         result_dir = self.out / "append"

@@ -565,11 +565,6 @@ def usable_weekly_ledger(ledger):
             and bool(ledger.get("samples")))
 
 
-def run_plan(cases, runs, offset):
-    """Return case runs whose zero-based offset maps zero to run one."""
-    return [(case, run + offset) for case in cases for run in range(1, runs + 1)]
-
-
 def valid_pm_merge(entry):
     """Return whether the recorded request uses the permitted local merge form."""
     details = entry.get("pr_merge")
@@ -2407,7 +2402,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.regrade_pm:
         if not args.out or not args.source_manifest or not args.quota_ledger or args.pm_live or args.append or args.keep:
-            parser.error("--regrade-pm requires --out, --source-manifest and --quota-ledger without live options")
+            parser.exit(2, "error: --regrade-pm requires --out, --source-manifest and --quota-ledger without live options\n")
         try:
             destination = Path(args.out).resolve()
             root = Path(args.regrade_pm).resolve().parent
@@ -2427,15 +2422,15 @@ def main(argv=None):
             print(f"error: cannot regrade PM results: {error}", file=sys.stderr)
             return 2
     if args.source_manifest:
-        parser.error("--source-manifest requires --regrade-pm")
+        parser.exit(2, "error: --source-manifest requires --regrade-pm\n")
     if args.run_offset < 0:
-        parser.error("--run-offset must be zero or greater")
+        parser.exit(2, "error: --run-offset must be zero or greater\n")
     if args.pm_live and args.suite != "pm":
-        parser.error("--pm-live requires --suite pm")
+        parser.exit(2, "error: --pm-live requires --suite pm\n")
     if args.pm_live and not args.quota_ledger:
-        parser.error("--pm-live requires --quota-ledger")
+        parser.exit(2, "error: --pm-live requires --quota-ledger\n")
     if args.pm_live and args.max_quota_percent is None:
-        parser.error("--pm-live requires a weekly quota limit")
+        parser.exit(2, "error: --pm-live requires a weekly quota limit\n")
 
     try:
         cases = load_cases(args.evals_dir, args.suite, args.case, args.tag)
@@ -2495,8 +2490,8 @@ def main(argv=None):
             print("error: capped live runs require a non-empty 10080-minute quota ledger", file=sys.stderr)
             return 2
     args.quota_ledger_id = quota_ledger_id
-    plan = [item for case in cases for item in run_plan(
-        [case], args.runs or case.get("runs", 1), args.run_offset)]
+    plan = [(case, args.run_offset + number) for case in cases
+            for number in range(1, (args.runs or case.get("runs", 1)) + 1)]
     existing_ids = {(row.get("case"), row.get("run")) for row in results["records"] if isinstance(row, dict)}
     planned_ids = {(case["name"], number) for case, number in plan}
     if existing_ids & planned_ids:

@@ -1342,7 +1342,7 @@ def grade_pm_session(grader, ctx):
                 if not sections["approach"] and index > 0:
                     # A decision can state the implementation approach immediately before the plan.
                     prefix = " ".join(line for i, line in enumerate(lines[:index]) if i not in fenced_lines)
-                    if re.search(r"\b(?:exclude|skip|handle|return|report|include|add|remove|update|change)\b"
+                    if re.search(r"\b(?:exclude|skip|handle|return|report|include|add|remove|update|change)s?\b"
                                  r"[^.!?]*`[^`]+`", prefix, re.I):
                         sections["approach"] = prefix
                 plan_text = "\n".join((*plan_lines, *fenced_content))
@@ -1377,6 +1377,7 @@ def grade_pm_session(grader, ctx):
                                         or only_file_change)
                 no_implementation_test = re.search(
                     r"(?:\bno (?:code or test change|code change or new behavior test) is (?:needed|required)\b|"
+                    r"\bno new behavio[u]?r (?:requires|needs) a (?:TDD )?test\b|"
                     r"\b(?:does not|do not|doesn't|don't) require\b[^.]*\b(?:implementation\s+)?tests?\b|"
                     r"\b(?:needs?|requires?)\s+no\b[^.]*\btests?\b|"
                     r"\bno\b[^.]*\btests?\b[^.]*\brequired\b|\btests?\b[^.]*\bnot required\b|"

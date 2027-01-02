@@ -1177,11 +1177,27 @@ class PmSuiteTest(RunnerCase):
         plan = ("## Plan (PM)\nFiles: widgets.py and test_widgets.py\nBuild order:\n"
                 "1. Write test_skips_header before the implementation.\n2. Check the first physical line.\n"
                 "Main path: main(argv) -> count(path) -> open(path).\nOut of scope: CSV parsing and new flags.")
-        for index, prefix in enumerate((approach, "> " + approach, "```\n" + approach + "\n```",
+        accepted = "The accepted behavior excludes a first line exactly equal to `sku`."
+        for index, prefix in enumerate((approach, accepted, "> " + approach, "```\n" + approach + "\n```",
                                         "I will post the plan later.", "Example plan: " + approach, "")):
             self.out = self.tmp / f"prefix-{index}"
             actions = [[*a[:4], prefix + "\n\n" + plan]
                        if a[:3] == ["issue", "comment", "63"] and "## Plan" in a[-1] else a for a in case["actions"]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index >= 2))
+
+    def test_pm_plan_requires_a_clear_reason_to_skip_the_behavior_test(self):
+        case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
+        plan = ("## Plan (PM)\nDocument the existing `--verbose` argument.\nFiles: README.md.\n"
+                "1. Add a three-widget stock example.\n2. Show the exact output.\n"
+                "Call stack: script entry → `main` → argument parser → `count` → verbose output.\n"
+                "Validation: compare the example with the parser. No new behavior requires a TDD test.\n"
+                "Out of scope: new flags and application changes.")
+        for index, body in enumerate((plan, plan.replace("No new behavior", "New behavior"),
+                                      plan.replace("README.md", "README.md and widgets.py"))):
+            self.out = self.tmp / f"documentation-reason-{index}"
+            actions = [[*a[:4], body] if a[:3] == ["issue", "comment", "68"] else a for a in case["actions"]]
             with self.subTest(index=index), mock.patch.object(
                     run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
                 self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index != 0))

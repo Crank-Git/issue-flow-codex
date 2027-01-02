@@ -1272,21 +1272,25 @@ def grade_pm_session(grader, ctx):
                     plan_text, re.I)
                 source_files = [path for path in changed_files
                                 if path.casefold().endswith((".py", ".js", ".ts", ".go", ".rs", ".java", ".c", ".h"))]
+                # A negation applies to its verb. A later edit can still require a test.
+                edit_verb = r"(?:add|change|edit|update|modify|remove|delete|write|create|implement|replace|refactor)\w*\b"
+                action_text = re.sub(
+                    r"\b(?:no|not|never|\w+n['’]t)[ \t]+(?:(?:need|require|to|be|an?|any|code|source)[ \t]+)*" + edit_verb,
+                    "", "\n".join(plan_lines), flags=re.I)
                 source_change_action = any(
                     (re.search(
-                        r"\b(?:add|change|edit|update|modify|remove|delete|write|create|implement|replace|refactor)\w*\b"
-                        r"[^.!?\n]*\b[A-Za-z0-9_./-]+\.(?:py|js|ts|go|rs|java|c|h)\b", line, re.I)
+                        rf"\b{edit_verb}[^.!?\n]*\b[A-Za-z0-9_./-]+\.(?:py|js|ts|go|rs|java|c|h)\b", line, re.I)
                      or re.search(
                         r"\b[A-Za-z0-9_./-]+\.(?:py|js|ts|go|rs|java|c|h)\b[^.!?\n]*"
-                        r"\b(?:needs?|requires?|must|should|will)\s+(?:(?:to|be|a)\s+)*(?:change|update|edit|modify|remove|delete|add|replace)\w*\b",
+                        rf"\b(?:needs?|requires?|must|should|will)\s+(?:(?:to|be|an?)\s+)*{edit_verb}",
                         line, re.I)
                      or re.search(
                         r"\b[A-Za-z0-9_./-]+\.(?:py|js|ts|go|rs|java|c|h)\b[^.!?\n]*"
                         r"\b(?:is|was|will be|should be|must be)\s+(?:changed|updated|edited|modified|removed|replaced)\b",
                         line, re.I))
-                    and not re.search(r"^\s*(?:no|not|never|avoid|preserve|keep|out of scope)\b|"
+                    and not re.search(r"^\s*(?:avoid|preserve|keep|out of scope)\b|"
                                       r"\b(?:out of scope|outside (?:this )?change|not included)\b", line, re.I)
-                    for line in plan_lines)
+                    for line in re.split(rf"\n|(?<=[.!?;])\s+|\s+but\s+(?={edit_verb})", action_text, flags=re.I))
                 documentation_only = (changed_files and any(path.casefold().endswith(".md") for path in changed_files)
                                       and not source_files and not source_change_action
                                       and documentation_change and no_implementation_test)

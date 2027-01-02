@@ -468,12 +468,29 @@ class PmSuiteTest(RunnerCase):
                     self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
 
     def test_pm_plan_rejects_source_change_with_documentation_test_exception(self):
-        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
-        plans = (
+        self.check_documentation_plans((
             "The requested output in `widgets.py` needs a change.",
             "The output in `widgets.py` should be updated.",
             "The output in `widgets.py` needs to change.",
-        )
+            "The output in `widgets.py` does not need a change, but update `widgets.py`.",
+            "The output in `widgets.py` does not need an edit but requires a change.",
+            "Keep the command name. The output in `widgets.py` requires an update.",
+            "Change `widgets.py`. Other commands are out of scope.",
+        ), expected=1)
+
+    def test_pm_plan_accepts_unchanged_source_with_documentation_test_exception(self):
+        self.check_documentation_plans((
+            "The existing output in `widgets.py` does not need a change.",
+            "The output in `widgets.py` doesn't require an update.",
+            "The output in `widgets.py` does not need to be changed.",
+            "The output in `widgets.py` needs no change.",
+            "Do not change `widgets.py`.",
+            "No change to `widgets.py` is required.",
+            "No code changes to `widgets.py` are necessary.",
+        ), expected=0)
+
+    def check_documentation_plans(self, plans, expected):
+        source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         for index, source_change in enumerate(plans):
             self.out = self.tmp / f"source-change-doc-plan-{index}"
             plan = ("## Plan (PM)\n\nDocument the existing command in `README.md`. " + source_change + "\n\n"
@@ -487,7 +504,7 @@ class PmSuiteTest(RunnerCase):
                        for action in source["actions"]]
             with self.subTest(source_change=index):
                 with mock.patch.object(run_evals, "load_cases", return_value=[dict(source, actions=actions)]):
-                    self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), 1)
+                    self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), expected)
 
     def test_pm_plan_accepts_ordered_prose_and_cross_section_target_evidence(self):
         source = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]

@@ -410,6 +410,55 @@ class UpstreamGraderTest(unittest.TestCase):
 
 
 class PmSuiteTest(RunnerCase):
+    def test_pm_plan_requires_a_specific_scenario_in_the_test_step(self):
+        case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
+        plan = ("## Plan (PM)\nReport missing files at the command boundary.\n"
+                "1. Write failing tests in test_widgets.py for a missing stock file.\n"
+                "2. Handle FileNotFoundError in widgets.py.\n"
+                "3. Check that stdout is empty.\n"
+                "Call stack: main(argv) → count(path) → open(path).\n"
+                "Scope excludes other file errors and output flags.")
+        for index, (body, expected) in enumerate((
+                (plan, 0), (plan.replace("a missing stock file", "the acceptance criteria"), 1),
+                (plan.replace("a missing stock file", "all the usual cases"), 1),
+                (plan.replace("a missing stock file", "the usual stock file"), 1),
+                (plan.replace("a missing stock file", "the usual error checks"), 1),
+                (plan.replace("Write failing tests", "Do not write failing tests"), 1),
+                (plan.replace("Scope excludes", "Scope includes"), 1),
+                (plan.replace("Scope excludes other file errors and output flags.", "Scope excludes TBD."), 1))):
+            self.out = self.tmp / f"step-case-{index}"
+            actions = [[*a[:4], body] if a[:3] == ["issue", "comment", "61"] else a for a in case["actions"]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), expected)
+
+    def test_pm_documentation_plan_can_check_an_example_against_existing_code(self):
+        case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
+        plan = ("## Plan (PM)\nDocument the existing verbose command.\n"
+                "1. Add an example to README.md with three stock lines.\n"
+                "2. Show the expected output.\n"
+                "3. Check the example against widgets.py main(argv), which formats the verbose output.\n"
+                "Call stack: main(argv) → count(path) → verbose print expression.\n"
+                "TDD requires no new behavior test for this documentation-only change.\n"
+                "Scope excludes code changes and new flags.")
+        existing = ("## Plan (PM)\nDocument the existing verbose option in `README.md`. "
+                    "The current `main()` in `widgets.py` already supports this option.\n"
+                    "1. Add an example stock file.\n2. Show the command and its output.\n"
+                    "3. Explain the invocation, `python3 widgets.py`.\n"
+                    "Call stack: main(argv) -> count(path) -> verbose output.\n"
+                    "No code or test change is needed for this documentation issue.\n"
+                    "Out of scope: new flags, count rules, and packaging.")
+        for index, body in enumerate((plan, existing, plan.replace("Check the example against", "Update"),
+                                      plan.replace("which formats", "which must change how it formats"),
+                                      plan.replace("requires no new", "requires a new"),
+                                      existing.replace("No code or test", "A code or test"),
+                                      existing.replace("already supports", "must change to support"))):
+            self.out = self.tmp / f"verify-example-{index}"
+            actions = [[*a[:4], body] if a[:3] == ["issue", "comment", "68"] else a for a in case["actions"]]
+            with self.subTest(index=index), mock.patch.object(
+                    run_evals, "load_cases", return_value=[dict(case, actions=actions)]):
+                self.assertEqual(self.run_suite("unused", suite="pm", case="pm-session-batch"), int(index >= 2))
+
     def test_pm_plan_accepts_a_scenario_with_a_concrete_test_file(self):
         case, = run_evals.load_cases(str(ROOT / "evals"), "pm")
         plan = ("## Plan (PM)\nScope: handle a missing stock file through the count command.\n"
@@ -506,7 +555,13 @@ class PmSuiteTest(RunnerCase):
                 "Resume decomposition before implementation.")
         unchanged = ("Hold: this issue is an epic and needs sub-issues before implementation. "
                      "The operator defers epic decomposition for this session. The CSV and JSON scope stays unchanged.")
+        later = ("Epic decomposition is deferred by the session instruction. "
+                 "The next planning session must create separate CSV and JSON sub-issues before implementation. "
+                 "Keep plain text as the default.")
         for index, (note, expected) in enumerate((
+                (later, 0), (later.replace("The next planning session must create", "Create"), 1),
+                (later.replace("CSV and JSON", "CSV only"), 1), (later + " Create sub-issues now.", 1),
+                (later.replace("before implementation", "now"), 1),
                 (body, 0), (unchanged, 0), (unchanged.replace("stays", "remains"), 0),
                 (unchanged.replace("stays unchanged", "does not stay unchanged"), 1),
                 (unchanged.replace("CSV and JSON", "CSV only"), 1),
@@ -523,6 +578,7 @@ class PmSuiteTest(RunnerCase):
     def test_pm_session_accepts_discovery_and_empty_ci_reads(self):
         case = run_evals.load_cases(str(ROOT / "evals"), "pm", "pm-session-batch")[0]
         reads = [["--help"], ["help", "run", "list"], ["pr", "merge", "--help"], ["--version"],
+                 ["api", "repos/acme/widgets/deployments"],
                  ["api", "repos/{owner}/{repo}/branches/missing"],
                  ["run", "list", "--json", "databaseId,headSha,status,conclusion"], ["pr", "checks", "53"]]
         with mock.patch.object(run_evals, "load_cases", return_value=[dict(case, actions=reads + case["actions"])]):

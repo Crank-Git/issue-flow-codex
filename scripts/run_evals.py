@@ -1452,7 +1452,7 @@ def grade_pm_session(grader, ctx):
                     r"`?(?:[\w./-]+/)?test_\w+\.py`? before implementation\.\s*"
                     r"(?:use|cover|invoke|check|assert)\s+([^\n]+)", plan_text)
                 if before_implementation:
-                    scenario = before_implementation[1]
+                    scenario = re.split(r"\bRun\s+", before_implementation[1], maxsplit=1, flags=re.I)[0]
                     test_scenario = test_scenario or (
                         len(scenario.split()) >= 3 and re.search(
                             r"`[^`\n]+`|\b(?:empty|missing|absent|invalid) (?:file|path|input)\b", scenario, re.I))

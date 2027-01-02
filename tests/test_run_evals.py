@@ -427,6 +427,8 @@ class PmSuiteTest(RunnerCase):
                 ("61", plan), ("68", doc),
                 ("61", plan.replace("before implementation", "after implementation")),
                 ("61", plan.replace("Use a temporary directory with no `missing.txt` file.", "Cover all criteria.")),
+                ("61", plan.replace("Use a temporary directory with no `missing.txt` file.",
+                                    "Cover all criteria. Run `python3 -m unittest`.")),
                 ("61", plan.replace("Exclude other", "Do not exclude other")),
                 ("68", doc.replace("is present in", "requires changes to")),
                 ("68", doc.replace("Exclude new", "Include new")))):

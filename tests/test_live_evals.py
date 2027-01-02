@@ -389,6 +389,10 @@ class InstructionOverlayTests(unittest.TestCase):
         self.assertEqual(graded["grading"]["artifacts"], hashes())
         for destination in (source, source / "other", output):
             self.assertEqual(run_evals.main([*args, "--out", str(destination)]), 2)
+        link = self.tmp / "source-link"
+        link.symlink_to(source, target_is_directory=True)
+        self.assertEqual(run_evals.main([*args, "--out", str(link / "child")]), 2)
+        self.assertFalse((source / "child").exists())
         for left, right in ((original, graded), (graded, {**graded, "grading": {}}),
                             (graded, {**graded, "records": [{**row, "grading_revision": "0" * 40}]}),
                             (graded, {**graded, "records": [{**row, "usage": {}}]})):
@@ -396,6 +400,14 @@ class InstructionOverlayTests(unittest.TestCase):
             self.assertEqual(comparison["decision"], "defer")
             self.assertIn("grading", comparison["reason"])
         log = source / row["case"] / "run-1" / "gh-log.jsonl"
+        rollout = next((log.parent / "rollouts").glob("rollout-*.jsonl"))
+        original_bytes = rollout.read_bytes()
+        rollout.write_bytes(original_bytes.replace(b'"input_tokens": 100', b'"input_tokens": 101'))
+        self.assertNotEqual(rollout.read_bytes(), original_bytes)
+        manifest.write_text(json.dumps(hashes()))
+        self.assertEqual(run_evals.main([*args, "--out", str(self.tmp / "bad")]), 2)
+        rollout.write_bytes(original_bytes)
+        manifest.write_text(json.dumps(hashes()))
         saved = log.read_bytes()
         for data in (None, saved + b"\n"):
             if data is None:

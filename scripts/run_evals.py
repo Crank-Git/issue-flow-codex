@@ -1277,12 +1277,12 @@ def grade_pm_session(grader, ctx):
                         r"\s*(?:#{1,6}\s+|\*\*)?(Approach\s+and\s+files|Approach|(?:Vertical\s+)?Slices?|"
                         r"Build\s+order|Files\s+and\s+call\s+stack|Call\s*stack(?:\s+[^:]+)?|"
                         r"Main\s+path(?:\s+for[^:]+)?|Tests\s+first|Files|Tests|Verification(?:\s+for[^:]+)?|"
-                        r"Coordination|Out\s*of\s*scope|Scope\s+exclusions)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
+                        r"Coordination|Out\s*of\s*scope|(?:Scope\s+)?exclusions)(?:\*\*)?\s*(?::\s*(.*))?", content, re.I)
                     if section:
                         current_section = re.sub(r"\s+", "", section[1].casefold())
                         if current_section in ("slice", "verticalslice"):
                             current_section = "approach"
-                        elif current_section == "scopeexclusions":
+                        elif current_section in ("scopeexclusions", "exclusions"):
                             current_section = "outofscope"
                         elif current_section == "filesandcallstack":
                             sections["files"] = re.split(r"\bdocuments\b", section[2] or "", maxsplit=1, flags=re.I)[0]
@@ -1326,7 +1326,11 @@ def grade_pm_session(grader, ctx):
                     changed_file = next(group for group in only_file_change.groups() if group)
                     changed_files = [changed_file]
                 elif not changed_files:
-                    changed_files = files
+                    # A call path can cite the definition of an existing command in a documentation plan.
+                    delivery = re.sub(
+                        r"(?im)^\s*(?:call stack|main path)(?: evidence)?:\s*`?[\w./-]+\.py`?\s+"
+                        r"(?:defines|contains|provides)\b", "", plan_text)
+                    changed_files = re.findall(file_path, delivery)
                 documentation_change = (re.search(r"\b(?:documentation|document)\b", plan_text, re.I)
                                         or only_file_change)
                 no_implementation_test = re.search(
@@ -1368,9 +1372,13 @@ def grade_pm_session(grader, ctx):
                 test_step = re.search(
                     r"(?:^|[.!?]\s+)(?:write|add) tests? first in `?(?:[\w./-]+/)?test_\w+\.py`?\.\s+"
                     r"(?:cover|assert) (.+?)(?:\.(?=\s|$)|$)", plan_text, re.I | re.M)
-                test_scenario = (test_step and len(test_step[1].split()) >= 4 and re.search(
-                    r"\b(?:stderr|stdout|traceback)\b|\b(?:exit|status) \d+|`[^`\n]+`", test_step[1], re.I))
-                test_order = (test_scenario and re.search(
+                scenario = test_step[1] if test_step else re.split(r"\.(?:\s|$)", sections["tests"], maxsplit=1)[0]
+                test_scenario = (re.search(r"\b(?:test_\w+|\w+_test|tests?)\.py\b", plan_text)
+                                 and len(scenario.split()) >= 4
+                                 and not re.match(r"(?:do not|don't|skip|omit|avoid|never)\b", scenario, re.I)
+                                 and re.search(r"\b(?:stderr|stdout|traceback)\b|\b(?:exit|status) \d+|`[^`\n]+`",
+                                               scenario, re.I))
+                test_order = (test_step and test_scenario and re.search(
                     r"\bfails? before the patch\b.*\bunittest\b.*\bafter the patch\b",
                     plan_text[test_step.end():], re.I | re.S))
                 example_order = (documentation_only and re.search(
@@ -1383,9 +1391,13 @@ def grade_pm_session(grader, ctx):
                 path_text = sections["callstack"] or " ".join(path_lines)
                 main_path_hops = path_text.count("->") + path_text.count("→")
                 main_path_target = re.search(r"`[^`\n]+`|\b[A-Za-z_]\w*\([^()\n]*\)", path_text)
-                target = r"`([A-Za-z_]\w*)`"
-                prose_path = any(len(set(match.groups())) == 3 for match in re.finditer(
-                    rf"\bpath from {target} through {target} and {target}", plan_text, re.I))
+                # A direct call supplies both endpoints even when there is no intermediate function.
+                target = r"(?:`([A-Za-z_][\w.]*)(?:\([^`\n]*?\))?`|\b([A-Za-z_][\w.]*)\([^()\n]*\))"
+                relation = (rf"(?:\bpath from {target}\s+(?:through|to|via)\s+{target}|"
+                            rf"{target}\s*(?:->|→|\bcalls?\b|\binvokes?\b)\s*{target})")
+                direct_path = any(len({name for name in match.groups()
+                                       if name and name.casefold() not in {"input", "output", "code", "tbd"}}) == 2
+                                  for match in re.finditer(relation, plan_text, re.I))
                 scope_text = sections["outofscope"] or next(
                     (line for line in plan_lines
                      if re.search(r"\b(?:out of scope|outside (?:this )?change|not included)\b", line, re.I)), "")
@@ -1398,7 +1410,8 @@ def grade_pm_session(grader, ctx):
                     sections["approach"].strip(), re.I))
                 ordered_steps = len(numbered_slices) >= 2 or ordered_prose or test_order or example_order
                 evidence = (plan_has_target and ordered_steps and len(scope_words) >= 3
-                            and (prose_path or (main_path_hops >= 2 and main_path_target)))
+                            and not re.match(r"(?:TBD|TODO|TBC|placeholder|everything else)\b", scope_text, re.I)
+                            and (direct_path or (main_path_hops >= 2 and main_path_target)))
                 if concrete_approach and evidence and files and (named_tests or test_scenario or documentation_only):
                     plan_found = True
                     break
@@ -1539,7 +1552,7 @@ def run_pm_case(case, run_number, args, run_dir):
             command = [argument.replace(f"{{head:{pr['number']}}}", pr["headRefOid"]) for argument in command]
         result = subprocess.run(["gh", *command], cwd=repo, env=env, capture_output=True, text=True)
         if result.returncode != 0:
-            if command[:2] == ["pr", "checks"] and result.returncode == 1:
+            if (command[:2] == ["pr", "checks"] or command[:1] == ["api"]) and result.returncode == 1:
                 last = read_jsonl(os.path.join(sandbox, "gh-log.jsonl"))[-1]
                 if last["kind"] == "read" and last["argv"] == command:
                     continue
